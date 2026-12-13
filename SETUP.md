@@ -6,7 +6,7 @@ Encryptionkey: TKQC-88N0-70JY-45B8-2P9O-XK08-P4XN
 - **Device:** Synology DS218play
 - **HA Version:** 2025.11.3-25 (SynoCommunity package)
 - **IP:** 192.168.68.60:8123
-- **SSH:** ehman@ds218play
+- **SSH:** ssh -p 49153 ehman@192.168.68.60
 
 ## Inverter (SMA)
 - **Lattitude, Longitude:** 54.91838390036865, 9.886179598483615
