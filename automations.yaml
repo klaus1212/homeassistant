@@ -22,5 +22,5 @@
       - condition: sun
         before: sunset
   actions:
-  - action: solcast.update_forecast
+  - action: solcast_solar.update_forecasts
     data: {}
