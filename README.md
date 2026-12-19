@@ -8,11 +8,11 @@ This repository contains my Home Assistant configuration for energy monitoring a
 
 ## Tips and tricks
 
-- Gemini
-  Run PowerShell som Administrator
+- Gemini (Antigravity CLI)
+  Run PowerShell
   New-Item -ItemType SymbolicLink -Path "C:\temp\homeassistant_config" -Value "\\ds218play\homeassistant_config"
-  cd c:\temp\"new folder"
-  Gemini
+  cd c:\temp\
+  agy
   trust c:\temp\
   tell it about c:\temp\homeassistant_config
 
