@@ -1,27 +1,30 @@
 # Home Assistant Setup
 
-Encryptionkey: TKQC-88N0-70JY-45B8-2P9O-XK08-P4XN
+Encryptionkey: !secret ha_encryption_key
 
 ## System Info
 - **Device:** Synology DS218play
-- **HA Version:** 2025.11.3-25 (SynoCommunity package)
-- **IP:** 192.168.68.60:8123
-- **SSH:** ssh -p 49153 ehman@192.168.68.60
+- **HA Version:** 2026.9.4 (SynoCommunity package)
+- **IP:** !secret syn_ds218play_ip:8123
+- **SSH:** ssh -p 49153 ehman@!secret syn_ds218play_ip
 
-## Inverter (SMA)
-- **Lattitude, Longitude:** 54.91838390036865, 9.886179598483615
+## Inverter & EV Charger (SMA)
+- **Latitude, Longitude:** 54.91838390036865, 9.886179598483615
 - **Type:** SMA Home Manager 2
-  - **IP:** 192.168.68.66
-- **Inverter** SMA hybrid inverter STP8.0-3SE-40
-  - **IP:** 192.168.68.64
-  - **Nominal PV power:** 12kwp
+  - **IP:** !secret sma_home_manager2_ip
+- **Inverter:** SMA hybrid inverter STP8.0-3SE-40
+  - **IP:** !secret sma_inverter_ip
+  - **Nominal PV power:** 12 kWp
 - **Battery:**
-  - **Nominal battery capacity:** 12.8kwh
+  - **Nominal battery capacity:** 12.8 kWh
   - **Min SOC:** 25%
   - **Max SOC:** 100%
-  - **Max charge capacity:** 10600w	
-  - **Max discharge capacity:** 10600w
-  - **BMS type:** Battery-Box Premium HVS	
+  - **Max charge capacity:** 10600 W
+  - **Max discharge capacity:** 10600 W
+  - **BMS type:** Battery-Box Premium HVS
+- **EV Charger:** SMA EV Charger EVC22-3AC-20
+  - **IP:** !secret sma_ev_charger_ip
+  - **Max charge power:** 11 kW / 22 kW (3-phase)
 - **Key Sensors:** 
   - Metering Total Yield (export)
   - Metering Total Absorbed (import)
@@ -48,7 +51,7 @@ Encryptionkey: TKQC-88N0-70JY-45B8-2P9O-XK08-P4XN
 
 ## File Paths
 - **Config:** `/volume1/@appdata/homeassistant/config/configuration.yaml`
-- **Log:** `/volume1/@appdata/homeassistant/config/homeassistant.log`
+- **Log:** `/volume1/@appdata/homeassistant/config/home-assistant.log`
 - **Git Repo:** https://github.com/klaus1212/homeassistant.git
 - **Shared Folder:** `\\ds218play\homeassistant_config`
 
@@ -70,10 +73,11 @@ Encryptionkey: TKQC-88N0-70JY-45B8-2P9O-XK08-P4XN
 - Elektricitet Total Forbrugsmængde Måned
 - Elektricitet Total Eksportmængde Måned
 
-## Wheather forcast
-- **Solcast:** https://solcast.com/
-- **API key:** KClAHiTaL7XK4wqfeLUHghVsCOCsYDzl
+## Weather Forecast
+- **Solcast:** https://solcast.com
+- **API key:** !secret solcast_api_key
 
-
-## Additional Notes
-*To be filled in...*
+## Planned Automation Rules
+1. **Home Battery Grid Charging:** Charge from grid during cheapest hours ONLY if `(Daily Max Import Price - Daily Min Import Price) > 1.50 DKK` (150 øre) AND Solcast forecast predicts insufficient solar to fill the battery.
+2. **EV Smart Charging:** Charge EV before a user-defined departure deadline during the cheapest possible hours (using `Elektricitet Import Pris per kWh`).
+3. **Battery Lock During EV Charging:** Lock home battery discharge (`0 W` via Modbus TCP on !secret sma_inverter_ip) whenever the EV charger is actively charging so the car pulls strictly from the grid.

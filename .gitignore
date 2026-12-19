@@ -8,6 +8,8 @@
 *.js*
 .cloud/
 .storage/
+secrets.yaml
+config/secrets.yaml
 blueprints/
 custom_components/
 deps/
