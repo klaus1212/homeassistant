@@ -19,3 +19,4 @@ www/
 secrets.yaml
 SECRETS.yaml
 config_local_backup/
+\#recycle/*
