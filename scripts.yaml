@@ -1,0 +1,36 @@
+sma_battery_set_power:
+  alias: "SMA Battery: Set External Active Power (Modbus)"
+  description: >
+    Enables external active power control (register 40151 = 802, U32) and sets
+    target power (register 40149, S32). Negative = force charge from grid,
+    0 = hold battery idle (lock discharge), Positive = force discharge.
+  fields:
+    watts:
+      description: "Target power in Watts (e.g. -5000 to charge, 0 to lock discharge)"
+      example: 0
+  sequence:
+    - action: modbus.write_register
+      data:
+        hub: sma_inverter
+        slave: 3
+        address: 40151
+        value: [0, 802]
+    - action: modbus.write_register
+      data:
+        hub: sma_inverter
+        slave: 3
+        address: 40149
+        value: >
+          {%- set u32 = ((watts | int) % 4294967296) | int %}
+          [{{ u32 // 65536 }}, {{ u32 % 65536 }}]
+
+sma_battery_release_control:
+  alias: "SMA Battery: Release External Control (Modbus)"
+  description: "Writes 803 (inactive) to register 40151 to return control to SMA internal EMS."
+  sequence:
+    - action: modbus.write_register
+      data:
+        hub: sma_inverter
+        slave: 3
+        address: 40151
+        value: [0, 803]

@@ -24,3 +24,113 @@
   actions:
   - action: solcast_solar.update_forecasts
     data: {}
+
+- id: sma_battery_ev_arbiter
+  alias: "SMA Battery: Grid Charge (Rule 1) & EV Discharge Lock (Rule 3)"
+  description: >
+    Coordinates STP8.0-3SE-40 Modbus TCP control (registers 40151/40149).
+    Priority: Force charge during cheapest hours when spread > 150 øre & solar
+    insufficient -> else lock battery at 0 W while EV charges (> 500 W) ->
+    else release to normal SMA operation. Refreshes every 5 minutes to prevent
+    inverter setpoint timeout / SHM 2.0 override.
+  mode: single
+  triggers:
+    - trigger: state
+      entity_id:
+        - binary_sensor.battery_grid_charge_window
+        - input_boolean.battery_grid_charge_enabled
+        - input_boolean.ev_battery_lock_enabled
+    - trigger: numeric_state
+      entity_id: sensor.smaev_3023614148_charging_station_power
+      above: 500
+      for: "00:00:15"
+    - trigger: numeric_state
+      entity_id: sensor.smaev_3023614148_charging_station_power
+      below: 100
+      for: "00:00:45"
+    - trigger: numeric_state
+      entity_id: sensor.sn_3012375391_battery_soc_total
+      above: 99
+    - trigger: time_pattern
+      minutes: /5
+      id: refresh
+  actions:
+    - choose:
+        # Rule 1: Grid charge during cheapest hours if spread > 150 øre & solar insufficient
+        - conditions:
+            - condition: state
+              entity_id: input_boolean.battery_grid_charge_enabled
+              state: "on"
+            - condition: state
+              entity_id: binary_sensor.battery_grid_charge_window
+              state: "on"
+            - condition: numeric_state
+              entity_id: sensor.sn_3012375391_battery_soc_total
+              below: 100
+          sequence:
+            - action: script.sma_battery_set_power
+              data:
+                watts: "{{ -1 * ((states('input_number.battery_grid_charge_power_w') | float(8)) * 1000) | int }}"
+        # Rule 3: Lock battery discharge (0 W) while EV is actively charging
+        - conditions:
+            - condition: state
+              entity_id: input_boolean.ev_battery_lock_enabled
+              state: "on"
+            - condition: numeric_state
+              entity_id: sensor.smaev_3023614148_charging_station_power
+              above: 500
+          sequence:
+            - action: script.sma_battery_set_power
+              data:
+                watts: 0
+      default:
+        # Only release Modbus control on actual state transitions, not every 5-min refresh
+        - condition: not
+          conditions:
+            - condition: trigger
+              id: refresh
+        - action: script.sma_battery_release_control
+
+- id: ev_smart_charging
+  alias: "EV Charger: Smart Charging Before Deadline (Rule 2)"
+  description: >
+    Uses Energi Data Service raw_today/raw_tomorrow import prices to charge the
+    EVC22-3AC-20 during the cheapest hours before EV Departure Deadline.
+  mode: single
+  triggers:
+    - trigger: state
+      entity_id:
+        - binary_sensor.ev_smart_charge_window
+        - input_boolean.ev_smart_charging_enabled
+    - trigger: state
+      entity_id: sensor.smaev_3023614148_charging_session_status
+  conditions:
+    - condition: state
+      entity_id: input_boolean.ev_smart_charging_enabled
+      state: "on"
+  actions:
+    - choose:
+        - conditions:
+            - condition: state
+              entity_id: binary_sensor.ev_smart_charge_window
+              state: "on"
+            - condition: not
+              conditions:
+                - condition: state
+                  entity_id: sensor.smaev_3023614148_charging_session_status
+                  state:
+                    - not_connected
+                    - station_locked
+                    - station_fault
+          sequence:
+            - action: select.select_option
+              target:
+                entity_id: select.smaev_3023614148_operating_mode_of_charge_session
+              data:
+                option: boost_charging
+      default:
+        - action: select.select_option
+          target:
+            entity_id: select.smaev_3023614148_operating_mode_of_charge_session
+          data:
+            option: charge_stop
