@@ -5,290 +5,28 @@ default_config:
 frontend:
   themes: !include_dir_merge_named themes
 
+# Price sensors come directly from Energi Data Service (UI-configured):
+# - Import (DK1, VAT on, N1 tariffs on, øre/kWh, additional cost: 0.0927):
+#     sensor.vaerksted_energi_data_service
+# - Export (DK1, VAT off, tariffs off, øre/kWh, additional cost: -0.0354):
+#     sensor.energi_data_service_export
+
 template:
   - sensor:
-      - name: "Nordpool Pris"
-        unique_id: nordpool_price
-        unit_of_measurement: "øre/kWh"
-        state: >
-          {{ states('sensor.nordpool_kwh_dk1_dkk_3_10_025') | float(0) | round(4) }}
-
-      - name: "Elektricitet Import Pris øre/kWh"
-        unique_id: electricity_import_price_ore_kwh
-        unit_of_measurement: "øre/kWh"
-        state: >
-          {%- set price = states('sensor.nordpool_kwh_dk1_dkk_3_10_025') | float(0) / 1.25 %}
-          {# Alle tariffer og afgifter er givet i øre/kWh #}
-          {%- set energinetTarif = 14 %}
-          {%- set elafgift = 1 %}
-          {%- set norlysTillæg = 9.27 %}
-          {%- set gridfee = 32.95 %}
-          {%- if now().hour < 6 %}
-            {%- set gridfee = 10.98 %}
-          {% elif now().hour >= 17 and now().hour < 21 %}
-            {%- set gridfee = 98.84 %}
-          {%- endif %}
-          {%- if now().month >= 4 and now().month <= 9 %}
-            {%- set gridfee = 16.47 %}
-            {%- if now().hour < 6 %}
-              {%- set gridfee = 10.98 %}
-            {% elif now().hour >= 17 and now().hour < 21 %}
-              {%- set gridfee = 42.83 %}
-            {%- endif %}
-          {%- endif %}
-          {{ ((price + energinetTarif + elafgift + norlysTillæg + gridfee) * 1.25) | round(4) }}
-        attributes:
-          tomorrow_valid: "{{ state_attr('sensor.nordpool_kwh_dk1_dkk_3_10_025', 'tomorrow_valid') }}"
-          today: >
-            {%- set ns = namespace(today_prices=[]) %}
-            {%- set raw = state_attr('sensor.nordpool_kwh_dk1_dkk_3_10_025', 'raw_today') %}
-            {%- if raw %}
-              {%- for item in raw %}
-                {%- set price = item.value / 1.25 %}
-                {%- set dt = item.start | as_datetime %}
-                {%- set hr = dt.hour %}
-                {%- set mth = dt.month %}
-                {%- set energinetTarif = 14 %}
-                {%- set elafgift = 1 %}
-                {%- set norlysTillæg = 9.27 %}
-                {%- set gridfee = 32.95 %}
-                {%- if hr < 6 %}
-                  {%- set gridfee = 10.98 %}
-                {% elif hr >= 17 and hr < 21 %}
-                  {%- set gridfee = 98.84 %}
-                {%- endif %}
-                {%- if mth >= 4 and mth <= 9 %}
-                  {%- set gridfee = 16.47 %}
-                  {%- if hr < 6 %}
-                    {%- set gridfee = 10.98 %}
-                  {% elif hr >= 17 and hr < 21 %}
-                    {%- set gridfee = 42.83 %}
-                  {%- endif %}
-                {%- endif %}
-                {%- set calc = ((price + energinetTarif + elafgift + norlysTillæg + gridfee) * 1.25) | round(4) %}
-                {%- set ns.today_prices = ns.today_prices + [calc] %}
-              {%- endfor %}
-            {%- endif %}
-            {{ ns.today_prices | to_json }}
-          tomorrow: >
-            {%- set ns = namespace(tomorrow_prices=[]) %}
-            {%- set raw = state_attr('sensor.nordpool_kwh_dk1_dkk_3_10_025', 'raw_tomorrow') %}
-            {%- if raw %}
-              {%- for item in raw %}
-                {%- set price = item.value / 1.25 %}
-                {%- set dt = item.start | as_datetime %}
-                {%- set hr = dt.hour %}
-                {%- set mth = dt.month %}
-                {%- set energinetTarif = 14 %}
-                {%- set elafgift = 1 %}
-                {%- set norlysTillæg = 9.27 %}
-                {%- set gridfee = 32.95 %}
-                {%- if hr < 6 %}
-                  {%- set gridfee = 10.98 %}
-                {% elif hr >= 17 and hr < 21 %}
-                  {%- set gridfee = 98.84 %}
-                {%- endif %}
-                {%- if mth >= 4 and mth <= 9 %}
-                  {%- set gridfee = 16.47 %}
-                  {%- if hr < 6 %}
-                    {%- set gridfee = 10.98 %}
-                  {% elif hr >= 17 and hr < 21 %}
-                    {%- set gridfee = 42.83 %}
-                  {%- endif %}
-                {%- endif %}
-                {%- set calc = ((price + energinetTarif + elafgift + norlysTillæg + gridfee) * 1.25) | round(4) %}
-                {%- set ns.tomorrow_prices = ns.tomorrow_prices + [calc] %}
-              {%- endfor %}
-            {%- endif %}
-            {{ ns.tomorrow_prices | to_json }}
-          raw_today: >
-            {%- set ns = namespace(raw_today_prices=[]) %}
-            {%- set raw = state_attr('sensor.nordpool_kwh_dk1_dkk_3_10_025', 'raw_today') %}
-            {%- if raw %}
-              {%- for item in raw %}
-                {%- set price = item.value / 1.25 %}
-                {%- set dt = item.start | as_datetime %}
-                {%- set hr = dt.hour %}
-                {%- set mth = dt.month %}
-                {%- set energinetTarif = 14 %}
-                {%- set elafgift = 1 %}
-                {%- set norlysTillæg = 9.27 %}
-                {%- set gridfee = 32.95 %}
-                {%- if hr < 6 %}
-                  {%- set gridfee = 10.98 %}
-                {% elif hr >= 17 and hr < 21 %}
-                  {%- set gridfee = 98.84 %}
-                {%- endif %}
-                {%- if mth >= 4 and mth <= 9 %}
-                  {%- set gridfee = 16.47 %}
-                  {%- if hr < 6 %}
-                    {%- set gridfee = 10.98 %}
-                  {% elif hr >= 17 and hr < 21 %}
-                    {%- set gridfee = 42.83 %}
-                  {%- endif %}
-                {%- endif %}
-                {%- set calc = ((price + energinetTarif + elafgift + norlysTillæg + gridfee) * 1.25) | round(4) %}
-                {%- set ns.raw_today_prices = ns.raw_today_prices + [{"start": item.start, "end": item.end, "value": calc}] %}
-              {%- endfor %}
-            {%- endif %}
-            {{ ns.raw_today_prices | to_json }}
-          raw_tomorrow: >
-            {%- set ns = namespace(raw_tomorrow_prices=[]) %}
-            {%- set raw = state_attr('sensor.nordpool_kwh_dk1_dkk_3_10_025', 'raw_tomorrow') %}
-            {%- if raw %}
-              {%- for item in raw %}
-                {%- set price = item.value / 1.25 %}
-                {%- set dt = item.start | as_datetime %}
-                {%- set hr = dt.hour %}
-                {%- set mth = dt.month %}
-                {%- set energinetTarif = 14 %}
-                {%- set elafgift = 1 %}
-                {%- set norlysTillæg = 9.27 %}
-                {%- set gridfee = 32.95 %}
-                {%- if hr < 6 %}
-                  {%- set gridfee = 10.98 %}
-                {% elif hr >= 17 and hr < 21 %}
-                  {%- set gridfee = 98.84 %}
-                {%- endif %}
-                {%- if mth >= 4 and mth <= 9 %}
-                  {%- set gridfee = 16.47 %}
-                  {%- if hr < 6 %}
-                    {%- set gridfee = 10.98 %}
-                  {% elif hr >= 17 and hr < 21 %}
-                    {%- set gridfee = 42.83 %}
-                  {%- endif %}
-                {%- endif %}
-                {%- set calc = ((price + energinetTarif + elafgift + norlysTillæg + gridfee) * 1.25) | round(4) %}
-                {%- set ns.raw_tomorrow_prices = ns.raw_tomorrow_prices + [{"start": item.start, "end": item.end, "value": calc}] %}
-              {%- endfor %}
-            {%- endif %}
-            {{ ns.raw_tomorrow_prices | to_json }}
-
-      - name: "Elektricitet Eksport Pris øre/kWh"
-        unique_id: electricity_export_price_ore_kwh
-        unit_of_measurement: "øre/kWh"
-        state: >
-          {%- set spotpris = states('sensor.nordpool_kwh_dk1_dkk_3_10_025') | float(0) / 1.25 %}
-          {%- set eintarif = 0.5 %}
-          {%- set ebtarif = 0.65 %}
-          {%- set nintarif = 1.39 %}
-          {%- set vbtarif = 1 %}
-          {{ (spotpris - eintarif - ebtarif - nintarif - vbtarif) | round(4) }}
-        attributes:
-          tomorrow_valid: "{{ state_attr('sensor.nordpool_kwh_dk1_dkk_3_10_025', 'tomorrow_valid') }}"
-          today: >
-            {%- set ns = namespace(today_prices=[]) %}
-            {%- set raw = state_attr('sensor.nordpool_kwh_dk1_dkk_3_10_025', 'raw_today') %}
-            {%- if raw %}
-              {%- for item in raw %}
-                {%- set spotpris = item.value / 1.25 %}
-                {%- set eintarif = 0.5 %}
-                {%- set ebtarif = 0.65 %}
-                {%- set nintarif = 1.39 %}
-                {%- set vbtarif = 1 %}
-                {%- set calc = (spotpris - eintarif - ebtarif - nintarif - vbtarif) | round(4) %}
-                {%- set ns.today_prices = ns.today_prices + [calc] %}
-              {%- endfor %}
-            {%- endif %}
-            {{ ns.today_prices | to_json }}
-          tomorrow: >
-            {%- set ns = namespace(tomorrow_prices=[]) %}
-            {%- set raw = state_attr('sensor.nordpool_kwh_dk1_dkk_3_10_025', 'raw_tomorrow') %}
-            {%- if raw %}
-              {%- for item in raw %}
-                {%- set spotpris = item.value / 1.25 %}
-                {%- set eintarif = 0.5 %}
-                {%- set ebtarif = 0.65 %}
-                {%- set nintarif = 1.39 %}
-                {%- set vbtarif = 1 %}
-                {%- set calc = (spotpris - eintarif - ebtarif - nintarif - vbtarif) | round(4) %}
-                {%- set ns.tomorrow_prices = ns.tomorrow_prices + [calc] %}
-              {%- endfor %}
-            {%- endif %}
-            {{ ns.tomorrow_prices | to_json }}
-          raw_today: >
-            {%- set ns = namespace(raw_today_prices=[]) %}
-            {%- set raw = state_attr('sensor.nordpool_kwh_dk1_dkk_3_10_025', 'raw_today') %}
-            {%- if raw %}
-              {%- for item in raw %}
-                {%- set spotpris = item.value / 1.25 %}
-                {%- set eintarif = 0.5 %}
-                {%- set ebtarif = 0.65 %}
-                {%- set nintarif = 1.39 %}
-                {%- set vbtarif = 1 %}
-                {%- set calc = (spotpris - eintarif - ebtarif - nintarif - vbtarif) | round(4) %}
-                {%- set ns.raw_today_prices = ns.raw_today_prices + [{"start": item.start, "end": item.end, "value": calc}] %}
-              {%- endfor %}
-            {%- endif %}
-            {{ ns.raw_today_prices | to_json }}
-          raw_tomorrow: >
-            {%- set ns = namespace(raw_tomorrow_prices=[]) %}
-            {%- set raw = state_attr('sensor.nordpool_kwh_dk1_dkk_3_10_025', 'raw_tomorrow') %}
-            {%- if raw %}
-              {%- for item in raw %}
-                {%- set spotpris = item.value / 1.25 %}
-                {%- set eintarif = 0.5 %}
-                {%- set ebtarif = 0.65 %}
-                {%- set nintarif = 1.39 %}
-                {%- set vbtarif = 1 %}
-                {%- set calc = (spotpris - eintarif - ebtarif - nintarif - vbtarif) | round(4) %}
-                {%- set ns.raw_tomorrow_prices = ns.raw_tomorrow_prices + [{"start": item.start, "end": item.end, "value": calc}] %}
-              {%- endfor %}
-            {%- endif %}
-            {{ ns.raw_tomorrow_prices | to_json }}
-
-      - name: "Elektricitet Import Pris per kWh"
-        unique_id: electricity_import_price_per_kwh
-        unit_of_measurement: "øre/kWh"
-        state: >
-          {%- set price = states('sensor.nordpool_kwh_dk1_dkk_3_10_025') | float(0) / 1.25 %}
-          {# Alle tariffer og afgifter er givet i øre/kWh #}
-          {%- set energinetTarif = 14 %}
-          {%- set elafgift = 1 %}
-          {%- set norlysTillæg = 9.27 %}
-          {%- set gridfee = 32.95 %}
-          {%- if now().hour < 6 %}
-            {%- set gridfee = 10.98 %}
-          {% elif now().hour >= 17 and now().hour < 21 %}
-            {%- set gridfee = 98.84 %}
-          {%- endif %}
-          {%- if now().month >= 4 and now().month <= 9 %}
-            {%- set gridfee = 16.47 %}
-            {%- if now().hour < 6 %}
-              {%- set gridfee = 10.98 %}
-            {% elif now().hour >= 17 and now().hour < 21 %}
-              {%- set gridfee = 42.83 %}
-            {%- endif %}
-          {%- endif %}
-          {{ ((price + energinetTarif + elafgift + norlysTillæg + gridfee) * 1.25) | round(4) }}
-
-      - name: "Elektricitet Eksport Pris per kWh"
-        unique_id: electricity_export_price_per_kwh
-        unit_of_measurement: "øre/kWh"
-        state: >
-          {#  Fjern moms fra rå spotpris. Som privatperson får du spotprisen UDEN moms #}
-          {%- set spotpris = states('sensor.nordpool_kwh_dk1_dkk_3_10_025') | float(0) / 1.25 %}
-          {# Alle tarifferer givet i øre/kWh #}
-          {%- set eintarif = 0.5 %}
-          {%- set ebtarif = 0.65 %}
-          {%- set nintarif = 1.39 %}
-          {%- set vbtarif = 1 %}
-          {{ (spotpris - eintarif - ebtarif - nintarif - vbtarif) | round(4) }}
-
       - name: "Elektricitet Total Import Omkostning"
         unique_id: electricity_total_import_cost
         unit_of_measurement: "DKK"
         state: >
-          {%- set price_per_kwh = states('sensor.elektricitet_import_pris_per_kwh') | float(0) %}
-          {%- set imported = states('sensor.sma_metering_total_absorbed') | float(0) %}
+          {%- set price_per_kwh = states('sensor.vaerksted_energi_data_service') | float(0) %}
+          {%- set imported = states('sensor.sn_3012375391_metering_total_absorbed') | float(0) %}
           {{ (price_per_kwh * imported / 100) | round(2) }}
 
       - name: "Elektricitet Total Eksport Indtægt"
         unique_id: electricity_total_export_revenue
         unit_of_measurement: "DKK"
         state: >
-          {%- set price_per_kwh = states('sensor.elektricitet_eksport_pris_per_kwh') | float(0) %}
-          {%- set exported = states('sensor.sma_metering_total_yield') | float(0) %}
+          {%- set price_per_kwh = states('sensor.energi_data_service_export') | float(0) %}
+          {%- set exported = states('sensor.sn_3012375391_metering_total_yield') | float(0) %}
           {{ (price_per_kwh * exported / 100) | round(2) }}
 
       - name: "Elektricitet Månedlig Gennemsnitspris Import"
@@ -317,12 +55,12 @@ template:
 
 utility_meter:
   elektricitet_total_forbrugsmaengde_maaned:
-    source: sensor.sma_metering_total_absorbed
+    source: sensor.sn_3012375391_metering_total_absorbed
     cycle: monthly
     name: "Elektricitet Total Forbrugsmængde Måned"
 
   elektricitet_total_eksportmaengde_maaned:
-    source: sensor.sma_metering_total_yield
+    source: sensor.sn_3012375391_metering_total_yield
     cycle: monthly
     name: "Elektricitet Total Eksportmængde Måned"
 
@@ -332,7 +70,7 @@ utility_meter:
     name: "Elektricitet Total Import Omkostning Måned"
 
   elektricitet_eksport_indtagt_maaned:
-    source: sensor.elektricitet_total_export_revenue
+    source: sensor.elektricitet_total_eksport_indtaegt
     cycle: monthly
     name: "Elektricitet Total Eksport Indtægt Måned"
 
