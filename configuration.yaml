@@ -320,27 +320,48 @@ template:
         state: >
           {%- set hrs = state_attr('binary_sensor.ev_smart_charge_window', 'planned_hours') or [] %}
           {{ (hrs | join(', '))[:250] if (hrs | length) > 0 else 'No EV charge planned' }}
-      - name: "Elektricitet Total Import Omkostning"
-        unique_id: electricity_total_import_cost
-        unit_of_measurement: "DKK"
-        state: >
-          {%- set price_per_kwh = states('sensor.vaerksted_energi_data_service') | float(0) %}
-          {%- set imported = states('sensor.sn_3012375391_metering_total_absorbed') | float(0) %}
-          {{ (price_per_kwh * imported / 100) | round(2) }}
 
-      - name: "Elektricitet Total Eksport Indtægt"
-        unique_id: electricity_total_export_revenue
-        unit_of_measurement: "DKK"
+      - name: "Import Pris (DKK/kWh)"
+        unique_id: electricity_import_price_dkk
+        unit_of_measurement: "DKK/kWh"
+        state_class: measurement
+        icon: mdi:currency-eur
+        availability: "{{ has_value('sensor.vaerksted_energi_data_service') }}"
         state: >
-          {%- set price_per_kwh = states('sensor.energi_data_service_export') | float(0) %}
-          {%- set exported = states('sensor.sn_3012375391_metering_total_yield') | float(0) %}
-          {{ (price_per_kwh * exported / 100) | round(2) }}
+          {{ (states('sensor.vaerksted_energi_data_service') | float / 100) | round(5) }}
+
+      - name: "Eksport Pris (DKK/kWh)"
+        unique_id: electricity_export_price_dkk
+        unit_of_measurement: "DKK/kWh"
+        state_class: measurement
+        icon: mdi:currency-eur
+        availability: "{{ has_value('sensor.energi_data_service_export') }}"
+        state: >
+          {{ (states('sensor.energi_data_service_export') | float / 100) | round(5) }}
+
+      - name: "Import Pris Historik"
+        unique_id: electricity_import_price_history
+        unit_of_measurement: "Øre/kWh"
+        state_class: measurement
+        icon: mdi:chart-line
+        availability: "{{ has_value('sensor.vaerksted_energi_data_service') }}"
+        state: >
+          {{ states('sensor.vaerksted_energi_data_service') | float | round(3) }}
+
+      - name: "Eksport Pris Historik"
+        unique_id: electricity_export_price_history
+        unit_of_measurement: "Øre/kWh"
+        state_class: measurement
+        icon: mdi:chart-line
+        availability: "{{ has_value('sensor.energi_data_service_export') }}"
+        state: >
+          {{ states('sensor.energi_data_service_export') | float | round(3) }}
 
       - name: "Elektricitet Månedlig Gennemsnitspris Import"
         unique_id: electricity_monthly_average_import_price
         unit_of_measurement: "øre/kWh"
         state: >
-          {%- set monthly_cost = states('sensor.elektricitet_import_omkostning_maaned') | float(0) %}
+          {%- set monthly_cost = states('sensor.elektricitet_total_import_omkostning_maned') | float(0) %}
           {%- set monthly_consumption = states('sensor.elektricitet_total_forbrugsmaengde_maaned') | float(0) %}
           {%- if monthly_consumption > 0 %}
             {{ ((monthly_cost * 100) / monthly_consumption) | round(2) }}
@@ -352,13 +373,156 @@ template:
         unique_id: electricity_monthly_average_export_price
         unit_of_measurement: "øre/kWh"
         state: >
-          {%- set monthly_revenue = states('sensor.elektricitet_eksport_indtagt_maaned') | float(0) %}
+          {%- set monthly_revenue = states('sensor.elektricitet_total_eksport_indtaegt_maned') | float(0) %}
           {%- set monthly_exported = states('sensor.elektricitet_total_eksportmaengde_maaned') | float(0) %}
           {%- if monthly_exported > 0 %}
             {{ ((monthly_revenue * 100) / monthly_exported) | round(2) }}
           {% else %}
             0
           {%- endif %}
+
+  # Trigger-based incremental accumulation every 5 minutes at :50 seconds
+  # (10s before every 15-min price rollover at :00/:15/:30/:45) so every kWh
+  # is billed/credited at the exact active 15-minute settlement price.
+  - trigger:
+      - trigger: time_pattern
+        minutes: "/5"
+        seconds: 50
+      - trigger: homeassistant
+        event: start
+    variables:
+      ok_import: "{{ has_value('sensor.sn_3012375391_metering_total_absorbed') }}"
+      ok_export: "{{ has_value('sensor.sn_3012375391_metering_total_yield') }}"
+      ok_yield: "{{ has_value('sensor.sn_3012375391_total_yield') }}"
+      ok_import_price: "{{ has_value('sensor.import_pris_dkk_kwh') }}"
+      ok_export_price: "{{ has_value('sensor.eksport_pris_dkk_kwh') }}"
+      cur_import: "{{ states('sensor.sn_3012375391_metering_total_absorbed') | float(0) }}"
+      cur_export: "{{ states('sensor.sn_3012375391_metering_total_yield') | float(0) }}"
+      cur_yield: "{{ states('sensor.sn_3012375391_total_yield') | float(0) }}"
+      import_dkk: "{{ states('sensor.import_pris_dkk_kwh') | float(0) }}"
+      export_dkk: "{{ states('sensor.eksport_pris_dkk_kwh') | float(0) }}"
+    sensor:
+      - name: "Elektricitet Total Import Omkostning"
+        unique_id: electricity_total_import_cost
+        unit_of_measurement: "DKK"
+        device_class: monetary
+        state_class: total
+        icon: mdi:cash-minus
+        state: >
+          {%- set prev = this.attributes.get('last_meter') | float(none) %}
+          {%- if prev is none %}
+            0
+          {%- elif ok_import and ok_import_price %}
+            {%- set delta = [0, cur_import - prev] | max %}
+            {{ ((this.state | float(0)) + delta * import_dkk) | round(4) }}
+          {%- else %}
+            {{ this.state | float(0) }}
+          {%- endif %}
+        attributes:
+          last_meter: >
+            {%- set prev = this.attributes.get('last_meter') | float(none) %}
+            {%- if ok_import and (prev is none or ok_import_price) %}
+              {{ cur_import }}
+            {%- else %}
+              {{ prev if prev is not none else '' }}
+            {%- endif %}
+
+      - name: "Elektricitet Total Eksport Indtægt"
+        unique_id: electricity_total_export_revenue
+        unit_of_measurement: "DKK"
+        device_class: monetary
+        state_class: total
+        icon: mdi:cash-plus
+        state: >
+          {%- set prev = this.attributes.get('last_meter') | float(none) %}
+          {%- if prev is none %}
+            0
+          {%- elif ok_export and ok_export_price %}
+            {%- set delta = [0, cur_export - prev] | max %}
+            {{ ((this.state | float(0)) + delta * export_dkk) | round(4) }}
+          {%- else %}
+            {{ this.state | float(0) }}
+          {%- endif %}
+        attributes:
+          last_meter: >
+            {%- set prev = this.attributes.get('last_meter') | float(none) %}
+            {%- if ok_export and (prev is none or ok_export_price) %}
+              {{ cur_export }}
+            {%- else %}
+              {{ prev if prev is not none else '' }}
+            {%- endif %}
+
+      - name: "Elektricitet Total Egenforbrug"
+        unique_id: electricity_total_self_consumption_kwh
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state_class: total_increasing
+        icon: mdi:solar-power-variant
+        state: >
+          {%- set prev_y = this.attributes.get('last_yield') | float(none) %}
+          {%- set prev_e = this.attributes.get('last_export') | float(none) %}
+          {%- if prev_y is none or prev_e is none %}
+            0
+          {%- elif ok_yield and ok_export %}
+            {%- set dy = [0, cur_yield - prev_y] | max %}
+            {%- set de = [0, cur_export - prev_e] | max %}
+            {%- set ds = [0, dy - de] | max %}
+            {{ ((this.state | float(0)) + ds) | round(4) }}
+          {%- else %}
+            {{ this.state | float(0) }}
+          {%- endif %}
+        attributes:
+          last_yield: >
+            {%- set prev_y = this.attributes.get('last_yield') | float(none) %}
+            {%- if ok_yield and ok_export %}
+              {{ cur_yield }}
+            {%- else %}
+              {{ prev_y if prev_y is not none else '' }}
+            {%- endif %}
+          last_export: >
+            {%- set prev_e = this.attributes.get('last_export') | float(none) %}
+            {%- if ok_yield and ok_export %}
+              {{ cur_export }}
+            {%- else %}
+              {{ prev_e if prev_e is not none else '' }}
+            {%- endif %}
+
+      - name: "Elektricitet Total Egenforbrug Besparelse"
+        unique_id: electricity_total_self_consumption_savings
+        unit_of_measurement: "DKK"
+        device_class: monetary
+        state_class: total
+        icon: mdi:piggy-bank
+        state: >
+          {%- set prev_y = this.attributes.get('last_yield') | float(none) %}
+          {%- set prev_e = this.attributes.get('last_export') | float(none) %}
+          {%- if prev_y is none or prev_e is none %}
+            0
+          {%- elif ok_yield and ok_export and ok_import_price %}
+            {%- set dy = [0, cur_yield - prev_y] | max %}
+            {%- set de = [0, cur_export - prev_e] | max %}
+            {%- set ds = [0, dy - de] | max %}
+            {{ ((this.state | float(0)) + ds * import_dkk) | round(4) }}
+          {%- else %}
+            {{ this.state | float(0) }}
+          {%- endif %}
+        attributes:
+          last_yield: >
+            {%- set prev_y = this.attributes.get('last_yield') | float(none) %}
+            {%- set prev_e = this.attributes.get('last_export') | float(none) %}
+            {%- if ok_yield and ok_export and (prev_y is none or prev_e is none or ok_import_price) %}
+              {{ cur_yield }}
+            {%- else %}
+              {{ prev_y if prev_y is not none else '' }}
+            {%- endif %}
+          last_export: >
+            {%- set prev_y = this.attributes.get('last_yield') | float(none) %}
+            {%- set prev_e = this.attributes.get('last_export') | float(none) %}
+            {%- if ok_yield and ok_export and (prev_y is none or prev_e is none or ok_import_price) %}
+              {{ cur_export }}
+            {%- else %}
+              {{ prev_e if prev_e is not none else '' }}
+            {%- endif %}
 
 utility_meter:
   elektricitet_total_forbrugsmaengde_maaned:
@@ -380,6 +544,16 @@ utility_meter:
     source: sensor.elektricitet_total_eksport_indtaegt
     cycle: monthly
     name: "Elektricitet Total Eksport Indtægt Måned"
+
+  elektricitet_egenforbrug_maaned:
+    source: sensor.elektricitet_total_egenforbrug
+    cycle: monthly
+    name: "Elektricitet Total Egenforbrug Måned"
+
+  elektricitet_egenforbrug_besparelse_maaned:
+    source: sensor.elektricitet_total_egenforbrug_besparelse
+    cycle: monthly
+    name: "Elektricitet Total Egenforbrug Besparelse Måned"
 
 automation: !include automations.yaml
 script: !include scripts.yaml
