@@ -134,3 +134,15 @@
             entity_id: select.smaev_3023614148_operating_mode_of_charge_session
           data:
             option: charge_stop
+
+- id: update_el_historik_nightly
+  alias: "El Historik: Opdater månedlig JSON (03:15)"
+  description: >
+    Opdaterer /config/www/el_historik_monthly.json med nye rækker efter
+    locked_through, så Historie-fanen altid er opdateret uden SQLite-belastning.
+  mode: single
+  triggers:
+    - trigger: time
+      at: "03:15:00"
+  actions:
+    - action: shell_command.update_el_historik

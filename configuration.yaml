@@ -555,6 +555,9 @@ utility_meter:
     cycle: monthly
     name: "Elektricitet Total Egenforbrug Besparelse Måned"
 
+shell_command:
+  update_el_historik: "/bin/python3 /volume1/@appdata/homeassistant/config/tools/update_el_historik.py"
+
 automation: !include automations.yaml
 script: !include scripts.yaml
 scene: !include scenes.yaml
