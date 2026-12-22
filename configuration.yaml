@@ -104,11 +104,14 @@ template:
           {%- if (raw | length) == 0 %}
             false
           {%- else %}
-            {%- set now_slot = now().replace(minute=0, second=0, microsecond=0) %}
+            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
+            {%- set n = now() %}
+            {%- set now_slot = n.replace(minute=(n.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
             {%- set horizon = now_slot + timedelta(hours=24) %}
             {%- set ns = namespace(slots=[]) %}
             {%- for entry in raw %}
-              {%- set dt = (as_datetime(entry.hour) | as_local).replace(minute=0, second=0, microsecond=0) %}
+              {%- set dt_raw = as_datetime(entry.hour) | as_local %}
+              {%- set dt = dt_raw.replace(minute=(dt_raw.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
               {%- if dt >= now_slot and dt < horizon %}
                 {%- set ns.slots = ns.slots + [{'start': dt.isoformat(), 'label': dt.strftime('%d/%m %H:%M'), 'price': entry.price | float(9999)}] %}
               {%- endif %}
@@ -126,9 +129,9 @@ template:
               {%- set buffer_kwh = states('input_number.battery_solar_house_buffer_kwh') | float(5) %}
               {%- set min_spread = states('input_number.battery_min_price_spread_ore') | float(120) %}
               {%- set charge_kw = states('input_number.battery_grid_charge_power_w') | float(8) %}
-              {%- set hours_needed = (needed_kwh / charge_kw) | round(0, 'ceil') | int if charge_kw > 0 else 0 %}
-              {%- if spread > min_spread and needed_kwh > 0.5 and solcast_avail < (needed_kwh + buffer_kwh) and hours_needed > 0 %}
-                {%- set cheapest = (ns.slots | sort(attribute='price'))[:hours_needed] | map(attribute='start') | list %}
+              {%- set slots_needed = (((needed_kwh / charge_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if charge_kw > 0 else 0 %}
+              {%- if spread > min_spread and needed_kwh > 0.5 and solcast_avail < (needed_kwh + buffer_kwh) and slots_needed > 0 %}
+                {%- set cheapest = (ns.slots | sort(attribute='price'))[:slots_needed] | map(attribute='start') | list %}
                 {{ now_slot.isoformat() in cheapest }}
               {%- else %}
                 false
@@ -140,11 +143,14 @@ template:
             {%- set eds = 'sensor.vaerksted_energi_data_service' %}
             {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
             {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
-            {%- set now_slot = now().replace(minute=0, second=0, microsecond=0) %}
+            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
+            {%- set n = now() %}
+            {%- set now_slot = n.replace(minute=(n.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
             {%- set horizon = now_slot + timedelta(hours=24) %}
             {%- set ns = namespace(slots=[]) %}
             {%- for entry in (raw_today + raw_tomorrow) %}
-              {%- set dt = (as_datetime(entry.hour) | as_local).replace(minute=0, second=0, microsecond=0) %}
+              {%- set dt_raw = as_datetime(entry.hour) | as_local %}
+              {%- set dt = dt_raw.replace(minute=(dt_raw.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
               {%- if dt >= now_slot and dt < horizon %}
                 {%- set ns.slots = ns.slots + [{'start': dt.isoformat(), 'label': dt.strftime('%d/%m %H:%M'), 'price': entry.price | float(9999)}] %}
               {%- endif %}
@@ -162,9 +168,9 @@ template:
               {%- set buffer_kwh = states('input_number.battery_solar_house_buffer_kwh') | float(5) %}
               {%- set min_spread = states('input_number.battery_min_price_spread_ore') | float(120) %}
               {%- set charge_kw = states('input_number.battery_grid_charge_power_w') | float(8) %}
-              {%- set hours_needed = (needed_kwh / charge_kw) | round(0, 'ceil') | int if charge_kw > 0 else 0 %}
-              {%- if spread > min_spread and needed_kwh > 0.5 and solcast_avail < (needed_kwh + buffer_kwh) and hours_needed > 0 %}
-                {%- set picked = (ns.slots | sort(attribute='price'))[:hours_needed] | sort(attribute='start') %}
+              {%- set slots_needed = (((needed_kwh / charge_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if charge_kw > 0 else 0 %}
+              {%- if spread > min_spread and needed_kwh > 0.5 and solcast_avail < (needed_kwh + buffer_kwh) and slots_needed > 0 %}
+                {%- set picked = (ns.slots | sort(attribute='price'))[:slots_needed] | sort(attribute='start') %}
                 {{ picked | map(attribute='label') | list }}
               {%- else %}
                 {{ [] }}
@@ -172,21 +178,45 @@ template:
             {%- endif %}
           price_spread_ore: >
             {%- set eds = 'sensor.vaerksted_energi_data_service' %}
-            {%- set now_slot = now().replace(minute=0, second=0, microsecond=0) %}
+            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
+            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
+            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
+            {%- set n = now() %}
+            {%- set now_slot = n.replace(minute=(n.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
             {%- set horizon = now_slot + timedelta(hours=24) %}
             {%- set ns = namespace(prices=[]) %}
-            {%- for entry in ((state_attr(eds, 'raw_today') or []) + (state_attr(eds, 'raw_tomorrow') or [])) %}
-              {%- set dt = (as_datetime(entry.hour) | as_local).replace(minute=0, second=0, microsecond=0) %}
+            {%- for entry in (raw_today + raw_tomorrow) %}
+              {%- set dt_raw = as_datetime(entry.hour) | as_local %}
+              {%- set dt = dt_raw.replace(minute=(dt_raw.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
               {%- if dt >= now_slot and dt < horizon %}
                 {%- set ns.prices = ns.prices + [entry.price | float(0)] %}
               {%- endif %}
             {%- endfor %}
             {{ ((ns.prices | max) - (ns.prices | min)) | round(1) if (ns.prices | length) > 0 else 0 }}
-          hours_needed: >
+          slot_minutes: >
+            {%- set eds = 'sensor.vaerksted_energi_data_service' %}
+            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
+            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
+            {{ 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 }}
+          slots_needed: >
+            {%- set eds = 'sensor.vaerksted_energi_data_service' %}
+            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
+            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
+            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
             {%- set soc = states('sensor.sn_3012375391_battery_soc_total') | float(100) %}
             {%- set needed_kwh = [0, ((100 - soc) / 100.0) * 12.8] | max %}
             {%- set charge_kw = states('input_number.battery_grid_charge_power_w') | float(8) %}
-            {{ (needed_kwh / charge_kw) | round(0, 'ceil') | int if (charge_kw > 0 and needed_kwh > 0.5) else 0 }}
+            {{ (((needed_kwh / charge_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if (charge_kw > 0 and needed_kwh > 0.5) else 0 }}
+          hours_needed: >
+            {%- set eds = 'sensor.vaerksted_energi_data_service' %}
+            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
+            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
+            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
+            {%- set soc = states('sensor.sn_3012375391_battery_soc_total') | float(100) %}
+            {%- set needed_kwh = [0, ((100 - soc) / 100.0) * 12.8] | max %}
+            {%- set charge_kw = states('input_number.battery_grid_charge_power_w') | float(8) %}
+            {%- set slots_needed = (((needed_kwh / charge_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if (charge_kw > 0 and needed_kwh > 0.5) else 0 %}
+            {{ ((slots_needed * slot_mins) / 60.0) | round(2) }}
 
       - name: "EV Smart Charge Window"
         unique_id: ev_smart_charge_window
@@ -197,20 +227,25 @@ template:
             false
           {%- else %}
             {%- set deadline = deadline | as_local %}
-            {%- set now_slot = now().replace(minute=0, second=0, microsecond=0) %}
-            {%- set raw = (state_attr(eds, 'raw_today') or []) + (state_attr(eds, 'raw_tomorrow') or []) %}
+            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
+            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
+            {%- set raw = raw_today + raw_tomorrow %}
+            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
+            {%- set n = now() %}
+            {%- set now_slot = n.replace(minute=(n.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
             {%- set ns = namespace(slots=[]) %}
             {%- for entry in raw %}
-              {%- set dt = (as_datetime(entry.hour) | as_local).replace(minute=0, second=0, microsecond=0) %}
+              {%- set dt_raw = as_datetime(entry.hour) | as_local %}
+              {%- set dt = dt_raw.replace(minute=(dt_raw.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
               {%- if dt >= now_slot and dt < deadline %}
                 {%- set ns.slots = ns.slots + [{'start': dt.isoformat(), 'price': entry.price | float(9999)}] %}
               {%- endif %}
             {%- endfor %}
             {%- set power_kw = states('input_number.ev_charge_power_kw') | float(11) %}
             {%- set req_kwh = states('input_number.ev_required_kwh') | float(0) %}
-            {%- set hours_needed = (req_kwh / power_kw) | round(0, 'ceil') | int if power_kw > 0 else 0 %}
-            {%- if hours_needed > 0 and (ns.slots | length) > 0 %}
-              {%- set cheapest = (ns.slots | sort(attribute='price'))[:hours_needed] | map(attribute='start') | list %}
+            {%- set slots_needed = (((req_kwh / power_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if power_kw > 0 else 0 %}
+            {%- if slots_needed > 0 and (ns.slots | length) > 0 %}
+              {%- set cheapest = (ns.slots | sort(attribute='price'))[:slots_needed] | map(attribute='start') | list %}
               {{ now_slot.isoformat() in cheapest }}
             {%- else %}
               false
@@ -224,29 +259,52 @@ template:
               {{ [] }}
             {%- else %}
               {%- set deadline = deadline | as_local %}
-              {%- set now_slot = now().replace(minute=0, second=0, microsecond=0) %}
-              {%- set raw = (state_attr(eds, 'raw_today') or []) + (state_attr(eds, 'raw_tomorrow') or []) %}
+              {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
+              {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
+              {%- set raw = raw_today + raw_tomorrow %}
+              {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
+              {%- set n = now() %}
+              {%- set now_slot = n.replace(minute=(n.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
               {%- set ns = namespace(slots=[]) %}
               {%- for entry in raw %}
-                {%- set dt = (as_datetime(entry.hour) | as_local).replace(minute=0, second=0, microsecond=0) %}
+                {%- set dt_raw = as_datetime(entry.hour) | as_local %}
+                {%- set dt = dt_raw.replace(minute=(dt_raw.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
                 {%- if dt >= now_slot and dt < deadline %}
                   {%- set ns.slots = ns.slots + [{'start': dt.isoformat(), 'label': dt.strftime('%d/%m %H:%M'), 'price': entry.price | float(9999)}] %}
                 {%- endif %}
               {%- endfor %}
               {%- set power_kw = states('input_number.ev_charge_power_kw') | float(11) %}
               {%- set req_kwh = states('input_number.ev_required_kwh') | float(0) %}
-              {%- set hours_needed = (req_kwh / power_kw) | round(0, 'ceil') | int if power_kw > 0 else 0 %}
-              {%- if hours_needed > 0 and (ns.slots | length) > 0 %}
-                {%- set picked = (ns.slots | sort(attribute='price'))[:hours_needed] | sort(attribute='start') %}
+              {%- set slots_needed = (((req_kwh / power_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if power_kw > 0 else 0 %}
+              {%- if slots_needed > 0 and (ns.slots | length) > 0 %}
+                {%- set picked = (ns.slots | sort(attribute='price'))[:slots_needed] | sort(attribute='start') %}
                 {{ picked | map(attribute='label') | list }}
               {%- else %}
                 {{ [] }}
               {%- endif %}
             {%- endif %}
-          hours_needed: >
+          slot_minutes: >
+            {%- set eds = 'sensor.vaerksted_energi_data_service' %}
+            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
+            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
+            {{ 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 }}
+          slots_needed: >
+            {%- set eds = 'sensor.vaerksted_energi_data_service' %}
+            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
+            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
+            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
             {%- set power_kw = states('input_number.ev_charge_power_kw') | float(11) %}
             {%- set req_kwh = states('input_number.ev_required_kwh') | float(0) %}
-            {{ (req_kwh / power_kw) | round(0, 'ceil') | int if (power_kw > 0 and req_kwh > 0) else 0 }}
+            {{ (((req_kwh / power_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if (power_kw > 0 and req_kwh > 0) else 0 }}
+          hours_needed: >
+            {%- set eds = 'sensor.vaerksted_energi_data_service' %}
+            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
+            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
+            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
+            {%- set power_kw = states('input_number.ev_charge_power_kw') | float(11) %}
+            {%- set req_kwh = states('input_number.ev_required_kwh') | float(0) %}
+            {%- set slots_needed = (((req_kwh / power_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if (power_kw > 0 and req_kwh > 0) else 0 %}
+            {{ ((slots_needed * slot_mins) / 60.0) | round(2) }}
 
   - sensor:
       - name: "Battery Grid Charge Plan"
