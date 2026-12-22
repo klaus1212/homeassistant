@@ -35,24 +35,24 @@ modbus:
 # and EV battery discharge lock (Rule 3)
 input_boolean:
   battery_grid_charge_enabled:
-    name: "Battery Grid Charging Enabled"
+    name: "Batteriladning fra net"
     icon: mdi:battery-charging
   ev_smart_charging_enabled:
-    name: "EV Smart Charging Enabled"
+    name: "Smart elbilsladning"
     icon: mdi:ev-station
   ev_battery_lock_enabled:
-    name: "Lock Battery During EV Charging"
+    name: "Lås batteri ved elbilsladning"
     icon: mdi:battery-lock
 
 input_datetime:
   ev_departure_deadline:
-    name: "EV Departure Deadline"
+    name: "Afgangstidspunkt (elbil)"
     has_date: true
     has_time: true
 
 input_number:
   battery_grid_charge_power_w:
-    name: "Battery Grid Charge Power"
+    name: "Ladeeffekt (batteri)"
     min: 1
     max: 10
     step: 0.5
@@ -60,7 +60,7 @@ input_number:
     unit_of_measurement: "kW"
     icon: mdi:lightning-bolt
   battery_solar_house_buffer_kwh:
-    name: "House Consumption"
+    name: "Husets forbrug"
     min: 0
     max: 30
     step: 1
@@ -68,7 +68,7 @@ input_number:
     unit_of_measurement: "kWh"
     icon: mdi:home-lightning-bolt
   battery_min_price_spread_ore:
-    name: "Smart Charging Limit"
+    name: "Min. prisforskel"
     min: 0
     max: 300
     step: 5
@@ -76,7 +76,7 @@ input_number:
     unit_of_measurement: "øre"
     icon: mdi:trending-up
   ev_required_kwh:
-    name: "EV Required Energy"
+    name: "Ønsket energi (elbil)"
     min: 1
     max: 100
     step: 1
@@ -84,7 +84,7 @@ input_number:
     unit_of_measurement: "kWh"
     icon: mdi:car-electric
   ev_charge_power_kw:
-    name: "EV Charge Power"
+    name: "Ladeeffekt (elbil)"
     min: 1.4
     max: 17
     step: 0.1
@@ -312,14 +312,122 @@ template:
         icon: mdi:battery-clock
         state: >
           {%- set hrs = state_attr('binary_sensor.battery_grid_charge_window', 'planned_hours') or [] %}
-          {{ (hrs | join(', '))[:250] if (hrs | length) > 0 else 'No grid charge planned' }}
+          {%- set slot_mins = state_attr('binary_sensor.battery_grid_charge_window', 'slot_minutes') | int(15) %}
+          {%- if (hrs | length) == 0 %}
+            Ingen opladning planlagt
+          {%- else %}
+            {%- set n = now() %}
+            {%- set ns = namespace(ranges=[], cs=none, ce=none) %}
+            {%- for label in hrs %}
+              {%- set d = strptime(label, '%d/%m %H:%M') %}
+              {%- set yr = n.year + (1 if d.month == 1 and n.month == 12 else 0) %}
+              {%- set s = d.replace(year=yr) %}
+              {%- set e = s + timedelta(minutes=slot_mins) %}
+              {%- if ns.ce is not none and s == ns.ce %}
+                {%- set ns.ce = e %}
+              {%- else %}
+                {%- if ns.cs is not none %}
+                  {%- set fmt = ns.cs.strftime('%d/%m %H:%M') ~ '–' ~ (ns.ce.strftime('%H:%M') if ns.cs.date() == ns.ce.date() else ns.ce.strftime('%d/%m %H:%M')) %}
+                  {%- set ns.ranges = ns.ranges + [fmt] %}
+                {%- endif %}
+                {%- set ns.cs = s %}
+                {%- set ns.ce = e %}
+              {%- endif %}
+            {%- endfor %}
+            {%- if ns.cs is not none %}
+              {%- set fmt = ns.cs.strftime('%d/%m %H:%M') ~ '–' ~ (ns.ce.strftime('%H:%M') if ns.cs.date() == ns.ce.date() else ns.ce.strftime('%d/%m %H:%M')) %}
+              {%- set ns.ranges = ns.ranges + [fmt] %}
+            {%- endif %}
+            {{ (ns.ranges | join(', '))[:250] }}
+          {%- endif %}
+        attributes:
+          ranges: >
+            {%- set hrs = state_attr('binary_sensor.battery_grid_charge_window', 'planned_hours') or [] %}
+            {%- set slot_mins = state_attr('binary_sensor.battery_grid_charge_window', 'slot_minutes') | int(15) %}
+            {%- set n = now() %}
+            {%- set ns = namespace(ranges=[], cs=none, ce=none) %}
+            {%- for label in hrs %}
+              {%- set d = strptime(label, '%d/%m %H:%M') %}
+              {%- set yr = n.year + (1 if d.month == 1 and n.month == 12 else 0) %}
+              {%- set s = d.replace(year=yr) %}
+              {%- set e = s + timedelta(minutes=slot_mins) %}
+              {%- if ns.ce is not none and s == ns.ce %}
+                {%- set ns.ce = e %}
+              {%- else %}
+                {%- if ns.cs is not none %}
+                  {%- set fmt = ns.cs.strftime('%d/%m %H:%M') ~ '–' ~ (ns.ce.strftime('%H:%M') if ns.cs.date() == ns.ce.date() else ns.ce.strftime('%d/%m %H:%M')) %}
+                  {%- set ns.ranges = ns.ranges + [fmt] %}
+                {%- endif %}
+                {%- set ns.cs = s %}
+                {%- set ns.ce = e %}
+              {%- endif %}
+            {%- endfor %}
+            {%- if ns.cs is not none %}
+              {%- set fmt = ns.cs.strftime('%d/%m %H:%M') ~ '–' ~ (ns.ce.strftime('%H:%M') if ns.cs.date() == ns.ce.date() else ns.ce.strftime('%d/%m %H:%M')) %}
+              {%- set ns.ranges = ns.ranges + [fmt] %}
+            {%- endif %}
+            {{ ns.ranges }}
 
       - name: "EV Smart Charge Plan"
         unique_id: ev_smart_charge_plan
         icon: mdi:calendar-clock
         state: >
           {%- set hrs = state_attr('binary_sensor.ev_smart_charge_window', 'planned_hours') or [] %}
-          {{ (hrs | join(', '))[:250] if (hrs | length) > 0 else 'No EV charge planned' }}
+          {%- set slot_mins = state_attr('binary_sensor.ev_smart_charge_window', 'slot_minutes') | int(15) %}
+          {%- if (hrs | length) == 0 %}
+            Ingen elbilsladning planlagt
+          {%- else %}
+            {%- set n = now() %}
+            {%- set ns = namespace(ranges=[], cs=none, ce=none) %}
+            {%- for label in hrs %}
+              {%- set d = strptime(label, '%d/%m %H:%M') %}
+              {%- set yr = n.year + (1 if d.month == 1 and n.month == 12 else 0) %}
+              {%- set s = d.replace(year=yr) %}
+              {%- set e = s + timedelta(minutes=slot_mins) %}
+              {%- if ns.ce is not none and s == ns.ce %}
+                {%- set ns.ce = e %}
+              {%- else %}
+                {%- if ns.cs is not none %}
+                  {%- set fmt = ns.cs.strftime('%d/%m %H:%M') ~ '–' ~ (ns.ce.strftime('%H:%M') if ns.cs.date() == ns.ce.date() else ns.ce.strftime('%d/%m %H:%M')) %}
+                  {%- set ns.ranges = ns.ranges + [fmt] %}
+                {%- endif %}
+                {%- set ns.cs = s %}
+                {%- set ns.ce = e %}
+              {%- endif %}
+            {%- endfor %}
+            {%- if ns.cs is not none %}
+              {%- set fmt = ns.cs.strftime('%d/%m %H:%M') ~ '–' ~ (ns.ce.strftime('%H:%M') if ns.cs.date() == ns.ce.date() else ns.ce.strftime('%d/%m %H:%M')) %}
+              {%- set ns.ranges = ns.ranges + [fmt] %}
+            {%- endif %}
+            {{ (ns.ranges | join(', '))[:250] }}
+          {%- endif %}
+        attributes:
+          ranges: >
+            {%- set hrs = state_attr('binary_sensor.ev_smart_charge_window', 'planned_hours') or [] %}
+            {%- set slot_mins = state_attr('binary_sensor.ev_smart_charge_window', 'slot_minutes') | int(15) %}
+            {%- set n = now() %}
+            {%- set ns = namespace(ranges=[], cs=none, ce=none) %}
+            {%- for label in hrs %}
+              {%- set d = strptime(label, '%d/%m %H:%M') %}
+              {%- set yr = n.year + (1 if d.month == 1 and n.month == 12 else 0) %}
+              {%- set s = d.replace(year=yr) %}
+              {%- set e = s + timedelta(minutes=slot_mins) %}
+              {%- if ns.ce is not none and s == ns.ce %}
+                {%- set ns.ce = e %}
+              {%- else %}
+                {%- if ns.cs is not none %}
+                  {%- set fmt = ns.cs.strftime('%d/%m %H:%M') ~ '–' ~ (ns.ce.strftime('%H:%M') if ns.cs.date() == ns.ce.date() else ns.ce.strftime('%d/%m %H:%M')) %}
+                  {%- set ns.ranges = ns.ranges + [fmt] %}
+                {%- endif %}
+                {%- set ns.cs = s %}
+                {%- set ns.ce = e %}
+              {%- endif %}
+            {%- endfor %}
+            {%- if ns.cs is not none %}
+              {%- set fmt = ns.cs.strftime('%d/%m %H:%M') ~ '–' ~ (ns.ce.strftime('%H:%M') if ns.cs.date() == ns.ce.date() else ns.ce.strftime('%d/%m %H:%M')) %}
+              {%- set ns.ranges = ns.ranges + [fmt] %}
+            {%- endif %}
+            {{ ns.ranges }}
 
       - name: "Import Pris (DKK/kWh)"
         unique_id: electricity_import_price_dkk
@@ -377,6 +485,32 @@ template:
           {%- set monthly_exported = states('sensor.elektricitet_total_eksportmaengde_maaned') | float(0) %}
           {%- if monthly_exported > 0 %}
             {{ ((monthly_revenue * 100) / monthly_exported) | round(2) }}
+          {% else %}
+            0
+          {%- endif %}
+
+      - name: "Dagens Gennemsnitspris Import"
+        unique_id: electricity_daily_average_import_price
+        unit_of_measurement: "øre/kWh"
+        icon: mdi:chart-line
+        state: >
+          {%- set cost = states('sensor.dagens_import_omkostning') | float(0) %}
+          {%- set kwh = states('sensor.dagens_import_forbrug') | float(0) %}
+          {%- if kwh > 0 %}
+            {{ ((cost * 100) / kwh) | round(1) }}
+          {% else %}
+            0
+          {%- endif %}
+
+      - name: "Dagens Gennemsnitspris Eksport"
+        unique_id: electricity_daily_average_export_price
+        unit_of_measurement: "øre/kWh"
+        icon: mdi:chart-line
+        state: >
+          {%- set rev = states('sensor.dagens_eksport_indtaegt') | float(0) %}
+          {%- set kwh = states('sensor.dagens_eksport_maengde') | float(0) %}
+          {%- if kwh > 0 %}
+            {{ ((rev * 100) / kwh) | round(1) }}
           {% else %}
             0
           {%- endif %}
@@ -554,6 +688,36 @@ utility_meter:
     source: sensor.elektricitet_total_egenforbrug_besparelse
     cycle: monthly
     name: "Elektricitet Total Egenforbrug Besparelse Måned"
+
+  elektricitet_import_kwh_dag:
+    source: sensor.sn_3012375391_metering_total_absorbed
+    cycle: daily
+    name: "Dagens Import Forbrug"
+
+  elektricitet_eksport_kwh_dag:
+    source: sensor.sn_3012375391_metering_total_yield
+    cycle: daily
+    name: "Dagens Eksport Mængde"
+
+  elektricitet_import_omkostning_dag:
+    source: sensor.elektricitet_total_import_omkostning
+    cycle: daily
+    name: "Dagens Import Omkostning"
+
+  elektricitet_eksport_indtaegt_dag:
+    source: sensor.elektricitet_total_eksport_indtaegt
+    cycle: daily
+    name: "Dagens Eksport Indtægt"
+
+  elektricitet_egenforbrug_kwh_dag:
+    source: sensor.elektricitet_total_egenforbrug
+    cycle: daily
+    name: "Dagens Egenforbrug"
+
+  elektricitet_egenforbrug_besparelse_dag:
+    source: sensor.elektricitet_total_egenforbrug_besparelse
+    cycle: daily
+    name: "Dagens Besparelse"
 
 shell_command:
   update_el_historik: "/bin/python3 /volume1/@appdata/homeassistant/config/tools/update_el_historik.py"
