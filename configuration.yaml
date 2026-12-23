@@ -30,6 +30,14 @@ modbus:
         unit_of_measurement: "%"
         device_class: battery
         scan_interval: 60
+      - name: "SMA Backup Reserve SOC"
+        unique_id: sma_modbus_backup_reserve_soc
+        device_address: 3
+        address: 40723
+        input_type: holding
+        data_type: uint32
+        unit_of_measurement: "%"
+        scan_interval: 300
 
 # Helpers for battery grid charging (Rule 1), EV smart charging (Rule 2),
 # and EV battery discharge lock (Rule 3)
@@ -44,6 +52,20 @@ input_boolean:
     name: "Lås batteri ved elbilsladning"
     icon: mdi:battery-lock
     initial: true
+  battery_optimizer_live_control:
+    name: "Aktiv 48t batteristyring (hold/lad)"
+    icon: mdi:robot
+    initial: false
+
+input_select:
+  battery_wear_cost_mode:
+    name: "Slitagepris-metode"
+    options:
+      - "Forventet levetid"
+      - "Garanti"
+      - "Manuel"
+    initial: "Forventet levetid"
+    icon: mdi:calculator-variant
 
 input_datetime:
   ev_departure_deadline:
@@ -101,6 +123,48 @@ input_number:
     unit_of_measurement: "%"
     mode: slider
     icon: mdi:battery-charging-80
+  battery_cost_eur:
+    name: "Batteriets råpris (EUR)"
+    min: 0
+    max: 50000
+    step: 0.01
+    initial: 9098.87
+    unit_of_measurement: "EUR"
+    mode: box
+    icon: mdi:currency-eur
+  battery_eur_dkk_rate:
+    name: "EUR/DKK kurs"
+    min: 5
+    max: 10
+    step: 0.01
+    initial: 7.46
+    mode: box
+    icon: mdi:swap-horizontal
+  battery_warranty_cycles:
+    name: "Garanticykluser"
+    min: 500
+    max: 10000
+    step: 10
+    initial: 3010
+    mode: box
+    icon: mdi:shield-check
+  battery_expected_cycles:
+    name: "Forventede cyklusser"
+    min: 500
+    max: 15000
+    step: 50
+    initial: 4500
+    mode: box
+    icon: mdi:battery-heart-variant
+  battery_manual_cost_ore:
+    name: "Manuel slitagepris"
+    min: 0
+    max: 300
+    step: 1
+    initial: 46
+    unit_of_measurement: "øre"
+    mode: slider
+    icon: mdi:tune
 
 input_text:
   ev_target_soc_input:
@@ -579,6 +643,109 @@ template:
           {%- set target_soc = states('input_number.ev_target_soc') | float(80) %}
           {{ ([0, ((target_soc - cur_soc) / 100.0) * cap_kwh] | max) | round(1) }}
 
+      - name: "Elbil Total Energi"
+        unique_id: ev_charger_total_energy_kwh
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state_class: total_increasing
+        icon: mdi:ev-station
+        availability: "{{ has_value('sensor.smaev_3023614148_charging_station_meter_reading') }}"
+        state: >
+          {{ (states('sensor.smaev_3023614148_charging_station_meter_reading') | float(0) / 1000.0) | round(3) }}
+
+      - name: "Batteri Pris (DKK)"
+        unique_id: battery_cost_dkk
+        unit_of_measurement: "DKK"
+        device_class: monetary
+        icon: mdi:cash
+        state: >
+          {{ (states('input_number.battery_cost_eur') | float(9098.87) * states('input_number.battery_eur_dkk_rate') | float(7.46)) | round(0) }}
+
+      - name: "Batteri Pris pr. kWh (Garanti)"
+        unique_id: battery_cost_per_kwh_warranty
+        unit_of_measurement: "øre/kWh"
+        icon: mdi:shield-check
+        state: >
+          {%- set dkk = states('input_number.battery_cost_eur') | float(9098.87) * states('input_number.battery_eur_dkk_rate') | float(7.46) %}
+          {%- set cyc = states('input_number.battery_warranty_cycles') | float(3010) %}
+          {{ ((dkk * 100.0) / (12.8 * cyc)) | round(1) if cyc > 0 else 0 }}
+
+      - name: "Batteri Pris pr. kWh (Forventet)"
+        unique_id: battery_cost_per_kwh_expected
+        unit_of_measurement: "øre/kWh"
+        icon: mdi:battery-heart-variant
+        state: >
+          {%- set dkk = states('input_number.battery_cost_eur') | float(9098.87) * states('input_number.battery_eur_dkk_rate') | float(7.46) %}
+          {%- set cyc = states('input_number.battery_expected_cycles') | float(4500) %}
+          {{ ((dkk * 100.0) / (12.8 * cyc)) | round(1) if cyc > 0 else 0 }}
+
+      - name: "Batteri Aktiv Slitagepris"
+        unique_id: battery_active_wear_cost_ore
+        unit_of_measurement: "øre/kWh"
+        icon: mdi:currency-eur
+        state: >
+          {%- set mode = states('input_select.battery_wear_cost_mode') %}
+          {%- if mode == 'Garanti' %}
+            {{ states('sensor.batteri_pris_pr_kwh_garanti') | float(176.2) }}
+          {%- elif mode == 'Manuel' %}
+            {{ states('input_number.battery_manual_cost_ore') | float(46) }}
+          {%- else %}
+            {{ states('sensor.batteri_pris_pr_kwh_forventet') | float(117.8) }}
+          {%- endif %}
+
+      - name: "Batteri Backup-reserve (SOC)"
+        unique_id: battery_backup_reserve_soc_safe
+        unit_of_measurement: "%"
+        icon: mdi:battery-lock-outline
+        state: >
+          {%- set raw = states('sensor.sma_backup_reserve_soc') %}
+          {%- if raw | is_number and 0 <= (raw | float) <= 95 %}
+            {{ raw | float | round(0) | int }}
+          {%- else %}
+            25
+          {%- endif %}
+
+      - name: "Batteri SOH Historik"
+        unique_id: battery_soh_history
+        unit_of_measurement: "%"
+        state_class: measurement
+        icon: mdi:battery-heart
+        availability: "{{ has_value('sensor.sn_3012375391_battery_capacity_total') }}"
+        state: >
+          {{ states('sensor.sn_3012375391_battery_capacity_total') | float(0) | round(1) }}
+
+      - name: "Batteri Cyklusser Total"
+        unique_id: battery_cycles_total
+        unit_of_measurement: "cyklusser"
+        state_class: measurement
+        icon: mdi:autorenew
+        state: >
+          {{ state_attr('sensor.battery_health_summary', 'cycles') | float(464.9) | round(1) }}
+
+      - name: "Batteri Virkningsgrad Årlig"
+        unique_id: battery_efficiency_annual
+        unit_of_measurement: "%"
+        state_class: measurement
+        icon: mdi:percent
+        state: >
+          {{ state_attr('sensor.battery_health_summary', 'eff_cur_year') | float(78.4) | round(1) }}
+
+      - name: "Batteri Virkningsgrad Rullende"
+        unique_id: battery_efficiency_rolling_marg
+        unit_of_measurement: "%"
+        state_class: measurement
+        icon: mdi:chart-bell-curve-cumulative
+        state: >
+          {{ states('sensor.battery_health_summary') | float(85.8) | round(1) }}
+
+      - name: "Batteri Forventet Dagsforbrug"
+        unique_id: battery_predicted_daily_kwh
+        unit_of_measurement: "kWh"
+        icon: mdi:home-lightning-bolt
+        state: >
+          {%- set sm = state_attr('sensor.battery_plan_status', 'summary') or {} %}
+          {{ sm.get('predicted_today_kwh', 13.2) | float(13.2) | round(1) }}
+
   # Trigger-based incremental accumulation every 5 minutes at :50 seconds
   # (10s before every 15-min price rollover at :00/:15/:30/:45) so every kWh
   # is billed/credited at the exact active 15-minute settlement price.
@@ -722,6 +889,36 @@ template:
               {{ prev_e if prev_e is not none else '' }}
             {%- endif %}
 
+      # EV charger total cost (IMPORTANT: charging_station_meter_reading is in Wh -> divide by 1000!)
+      - name: "Elbil Total Omkostning"
+        unique_id: ev_charger_total_cost_dkk
+        unit_of_measurement: "DKK"
+        device_class: monetary
+        state_class: total
+        icon: mdi:car-electric
+        state: >
+          {%- set ok_ev = has_value('sensor.smaev_3023614148_charging_station_meter_reading') %}
+          {%- set cur_wh = states('sensor.smaev_3023614148_charging_station_meter_reading') | float(0) %}
+          {%- set prev_wh = this.attributes.get('last_meter_wh') | float(none) %}
+          {%- if prev_wh is none %}
+            0
+          {%- elif ok_ev and ok_import_price %}
+            {%- set delta_kwh = [0, (cur_wh - prev_wh) / 1000.0] | max %}
+            {{ ((this.state | float(0)) + delta_kwh * import_dkk) | round(4) }}
+          {%- else %}
+            {{ this.state | float(0) }}
+          {%- endif %}
+        attributes:
+          last_meter_wh: >
+            {%- set ok_ev = has_value('sensor.smaev_3023614148_charging_station_meter_reading') %}
+            {%- set cur_wh = states('sensor.smaev_3023614148_charging_station_meter_reading') | float(0) %}
+            {%- set prev_wh = this.attributes.get('last_meter_wh') | float(none) %}
+            {%- if ok_ev and (prev_wh is none or ok_import_price) %}
+              {{ cur_wh }}
+            {%- else %}
+              {{ prev_wh if prev_wh is not none else '' }}
+            {%- endif %}
+
 utility_meter:
   elektricitet_total_forbrugsmaengde_maaned:
     source: sensor.sn_3012375391_metering_total_absorbed
@@ -783,8 +980,84 @@ utility_meter:
     cycle: daily
     name: "Dagens Besparelse"
 
+  elbil_energi_dag:
+    source: sensor.elbil_total_energi
+    cycle: daily
+    name: "Elbil Energi i dag"
+
+  elbil_energi_maaned:
+    source: sensor.elbil_total_energi
+    cycle: monthly
+    name: "Elbil Energi Måned"
+
+  elbil_energi_aar:
+    source: sensor.elbil_total_energi
+    cycle: yearly
+    name: "Elbil Energi År"
+
+  elbil_omkostning_dag:
+    source: sensor.elbil_total_omkostning
+    cycle: daily
+    name: "Elbil Omkostning i dag"
+
+  elbil_omkostning_maaned:
+    source: sensor.elbil_total_omkostning
+    cycle: monthly
+    name: "Elbil Omkostning Måned"
+
+  elbil_omkostning_aar:
+    source: sensor.elbil_total_omkostning
+    cycle: yearly
+    name: "Elbil Omkostning År"
+
+command_line:
+  - sensor:
+      name: "Battery Health Summary"
+      unique_id: battery_health_summary
+      command: "/bin/python3 -c \"import json; d=json.load(open('/volume1/@appdata/homeassistant/config/www/battery_health.json')); print(json.dumps({'eff_r12_marg': d['rolling_12m']['marg_eff_pct'], 'eff_r12_raw': d['rolling_12m']['raw_eff_pct'], 'eff_cur_year': d['years'][-1]['raw_eff_pct'], 'cycles': d['totals']['cycles_total'], 'chg_total': d['totals']['chg_kwh'], 'dis_total': d['totals']['dis_kwh'], 'eff_total': d['totals']['raw_eff_pct'], 'soh': d['totals']['latest_soh_pct'], 'eff_cap': d['totals']['effective_cap_kwh'], 'orig_mod': d['totals']['orig_module_dis_kwh'], 'new_mod': d['totals']['new_module_dis_kwh']}))\""
+      value_template: "{{ value_json.eff_r12_marg }}"
+      unit_of_measurement: "%"
+      json_attributes:
+        - eff_r12_raw
+        - eff_cur_year
+        - cycles
+        - chg_total
+        - dis_total
+        - eff_total
+        - soh
+        - eff_cap
+        - orig_mod
+        - new_mod
+      scan_interval: 1800
+
+  - sensor:
+      name: "Battery Plan Status"
+      unique_id: battery_plan_status
+      command: "/bin/python3 -c \"import json, os; p='/volume1/@appdata/homeassistant/config/www/battery_plan.json'; print(json.dumps({'active_mode':'idle','active_reason':'not_run','active_kw':0,'summary':{},'ranges':{}}) if not os.path.exists(p) else (lambda d: json.dumps({'active_mode':d['active_mode'],'active_reason':d['active_reason'],'active_kw':d['active_kw'],'summary':d['summary'],'ranges':d['ranges']}))(json.load(open(p))))\""
+      value_template: "{{ value_json.active_mode }}"
+      json_attributes:
+        - active_reason
+        - active_kw
+        - summary
+        - ranges
+      scan_interval: 60
+
 shell_command:
   update_el_historik: "/bin/python3 /volume1/@appdata/homeassistant/config/tools/update_el_historik.py"
+  update_battery_health: "/bin/python3 /volume1/@appdata/homeassistant/config/tools/update_battery_health.py --soh {{ states('sensor.sn_3012375391_battery_capacity_total') | float(93) }}"
+  learn_house_profile: "/bin/python3 /volume1/@appdata/homeassistant/config/tools/battery_planner.py --learn"
+  run_battery_planner: >-
+    /bin/python3 /volume1/@appdata/homeassistant/config/tools/battery_planner.py
+    --input-json '{%- set raw = (state_attr("sensor.vaerksted_energi_data_service", "raw_today") or []) + (state_attr("sensor.vaerksted_energi_data_service", "raw_tomorrow") or []) -%}{%- set ns = namespace(p=[]) -%}{%- for e in raw -%}{%- set ns.p = ns.p + [{"h": (e.hour | string), "p": (e.price | float(0) | round(2))}] -%}{%- endfor -%}{{ {
+      "now": now().isoformat(),
+      "soc": states("sensor.sn_3012375391_battery_soc_total") | float(25),
+      "min_soc": states("sensor.batteri_backup_reserve_soc") | float(25),
+      "soh_pct": states("sensor.sn_3012375391_battery_capacity_total") | float(93),
+      "max_charge_kw": states("input_number.battery_grid_charge_power_w") | float(5),
+      "wear_cost_ore": states("sensor.batteri_aktiv_slitagepris") | float(117.8),
+      "ev_reserved": (state_attr("binary_sensor.ev_smart_charge_window", "planned_hours") or []) if is_state("input_boolean.ev_smart_charging_enabled", "on") else [],
+      "prices": ns.p
+    } | to_json }}'
 
 automation: !include automations.yaml
 script: !include scripts.yaml

@@ -1,0 +1,735 @@
+#!/usr/bin/env python3
+"""48-hour chronological home battery charge/discharge optimizer.
+
+Pure Python 3.8 stdlib (no zoneinfo, no pip deps) for Synology DS218play.
+
+Inputs:
+  - 15-min DK1 import prices (today + tomorrow) passed via --input-json or stdin
+  - 30-min Solcast PV forecast from /config/solcast_solar/solcast.json
+  - Learned non-EV hourly house load profile from /config/data/house_profile.json
+  - Live parameters: battery SOC, min backup reserve SOC (register 40723),
+    max charge kW, round-trip efficiency, battery wear cost (øre/kWh),
+    and EV reserved slots.
+
+Outputs:
+  - /config/www/battery_plan.json (~8-12 KB, 192 x 15-min slots for today + tomorrow)
+  - Optional daily profile learning mode (--learn) reading HA SQLite stats
+    and subtracting EV charger meter reading (Wh -> kWh).
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import math
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+CONFIG_DIR = Path(__file__).resolve().parent.parent
+SOLCAST_PATH = CONFIG_DIR / "solcast_solar" / "solcast.json"
+PROFILE_PATH = CONFIG_DIR / "data" / "house_profile.json"
+HEALTH_PATH = CONFIG_DIR / "www" / "battery_health.json"
+OUT_PATH = CONFIG_DIR / "www" / "battery_plan.json"
+DB_PATH = CONFIG_DIR / "home-assistant_v2.db"
+
+EPS = 1e-6
+SLOT_HOURS = 0.25  # 15 minutes
+
+
+# ---------------------------------------------------------------------------
+# Denmark CET (+1) / CEST (+2) helpers (Python 3.8 compatible, no zoneinfo)
+# ---------------------------------------------------------------------------
+def _last_sunday(year: int, month: int) -> dt.date:
+    if month == 12:
+        last_day = dt.date(year, 12, 31)
+    else:
+        last_day = dt.date(year, month + 1, 1) - dt.timedelta(days=1)
+    return last_day - dt.timedelta(days=(last_day.weekday() + 1) % 7)
+
+
+def _dk_offset_hours(utc_dt: dt.datetime) -> int:
+    y = utc_dt.year
+    dst_start = dt.datetime.combine(_last_sunday(y, 3), dt.time(1, 0), tzinfo=dt.timezone.utc)
+    dst_end = dt.datetime.combine(_last_sunday(y, 10), dt.time(1, 0), tzinfo=dt.timezone.utc)
+    return 2 if dst_start <= utc_dt < dst_end else 1
+
+
+def _utc_to_dk(utc_dt: dt.datetime) -> dt.datetime:
+    if utc_dt.tzinfo is None:
+        utc_dt = utc_dt.replace(tzinfo=dt.timezone.utc)
+    else:
+        utc_dt = utc_dt.astimezone(dt.timezone.utc)
+    off = _dk_offset_hours(utc_dt)
+    return (utc_dt + dt.timedelta(hours=off)).replace(tzinfo=dt.timezone(dt.timedelta(hours=off)))
+
+
+def _dk_local_naive_to_utc(naive_local: dt.datetime) -> dt.datetime:
+    guess = naive_local.replace(tzinfo=dt.timezone.utc)
+    off = _dk_offset_hours(guess - dt.timedelta(hours=1))
+    return (naive_local - dt.timedelta(hours=off)).replace(tzinfo=dt.timezone.utc)
+
+
+def _parse_iso_to_utc(s: str) -> dt.datetime:
+    # Python 3.8 fromisoformat does not accept trailing 'Z'
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    d = dt.datetime.fromisoformat(s)
+    if d.tzinfo is None:
+        return _dk_local_naive_to_utc(d)
+    return d.astimezone(dt.timezone.utc)
+
+
+def _floor_15(utc_dt: dt.datetime) -> dt.datetime:
+    return utc_dt.replace(minute=(utc_dt.minute // 15) * 15, second=0, microsecond=0)
+
+
+# ---------------------------------------------------------------------------
+# Solcast & house profile loaders
+# ---------------------------------------------------------------------------
+def load_solcast_15m(path: Path) -> Dict[int, float]:
+    """Return mapping of unix_ts (floored to 15 min) -> pv_estimate kW."""
+    out: Dict[int, float] = {}
+    if not path.exists():
+        return out
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for info in (data.get("siteinfo") or {}).values():
+        for fc in info.get("forecasts") or []:
+            ps = fc.get("period_start")
+            if not ps:
+                continue
+            kw = float(fc.get("pv_estimate") or 0.0)
+            t0 = _parse_iso_to_utc(ps)
+            # Solcast period_start is 30-min interval; map to both 15-min halves
+            for delta_m in (0, 15):
+                ts = int((t0 + dt.timedelta(minutes=delta_m)).timestamp())
+                out[ts] = out.get(ts, 0.0) + kw
+    return out
+
+
+def load_house_profile(path: Path) -> Dict[str, Any]:
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return {
+        "default_kw": [0.30, 0.28, 0.26, 0.25, 0.26, 0.27, 0.44, 0.44,
+                       0.51, 0.58, 0.63, 0.72, 0.71, 0.67, 0.65, 0.69,
+                       0.72, 0.90, 0.70, 0.72, 0.63, 0.57, 0.42, 0.33],
+        "efficiency": {"round_trip_marginal_2026": 0.87},
+        "learned_days": 0,
+    }
+
+
+def predict_house_kw(profile: Dict[str, Any], dk_dt: dt.datetime) -> float:
+    is_weekend = dk_dt.weekday() >= 5
+    is_winter = dk_dt.month in (10, 11, 12, 1, 2, 3)
+    if is_weekend and is_winter and "weekend_winter_kw" in profile:
+        arr = profile["weekend_winter_kw"]
+    elif is_weekend and not is_winter and "weekend_summer_kw" in profile:
+        arr = profile["weekend_summer_kw"]
+    elif not is_weekend and is_winter and "weekday_winter_kw" in profile:
+        arr = profile["weekday_winter_kw"]
+    elif not is_weekend and not is_winter and "weekday_summer_kw" in profile:
+        arr = profile["weekday_summer_kw"]
+    else:
+        arr = profile["default_kw"]
+    return float(arr[dk_dt.hour])
+
+
+# ---------------------------------------------------------------------------
+# Core chronological 48h battery optimizer
+# ---------------------------------------------------------------------------
+def optimize_plan(
+    slots_in: List[Dict[str, Any]],
+    now_utc: dt.datetime,
+    battery_cap_kwh: float = 12.8,
+    current_soc_pct: float = 25.0,
+    min_soc_pct: float = 25.0,
+    max_charge_kw: float = 5.0,
+    max_discharge_kw: float = 8.0,
+    eta_rt: float = 0.87,
+    wear_cost_ore: float = 46.0,
+    ev_reserved_labels: Optional[Set[str]] = None,
+    ev_reserved_ts: Optional[Set[int]] = None,
+) -> Dict[str, Any]:
+    """Optimize battery charge/discharge/hold over 15-min slots.
+
+    Each slot in slots_in must have:
+      ts (int unix), dk_dt (datetime), label (str 'dd/mm HH:MM'),
+      price_ore (float), pv_kw (float), house_kw (float)
+    """
+    ev_labels = ev_reserved_labels or set()
+    ev_ts = ev_reserved_ts or set()
+    eta_rt = max(0.5, min(0.99, float(eta_rt)))
+    eta_c = math.sqrt(eta_rt)
+    eta_d = math.sqrt(eta_rt)
+    e_min = battery_cap_kwh * max(0.0, min(95.0, min_soc_pct)) / 100.0
+    e_max = battery_cap_kwh
+    e_now = max(e_min, min(e_max, battery_cap_kwh * current_soc_pct / 100.0))
+    max_chg_slot = max(0.0, max_charge_kw * SLOT_HOURS)
+    max_dis_slot = max(0.0, max_discharge_kw * SLOT_HOURS)
+
+    n = len(slots_in)
+    now_floor_ts = int(_floor_15(now_utc).timestamp())
+
+    # Identify first actionable slot index (>= now)
+    start_idx = 0
+    for i, s in enumerate(slots_in):
+        if s["ts"] >= now_floor_ts:
+            start_idx = i
+            break
+    else:
+        start_idx = n
+
+    # Per-slot energy flows (positive kWh quantities, AC-side except bat_e)
+    solar_chg_ac = [0.0] * n   # AC-equivalent surplus solar put into battery
+    grid_chg_ac = [0.0] * n    # AC grid energy bought to charge battery
+    bat_dis_ac = [0.0] * n     # AC energy delivered by battery to house
+    ev_lock = [False] * n
+    save_hold = [False] * n    # true when discharge was deferred to a pricier peak
+    deficit_ac = [0.0] * n     # remaining house load not covered by PV
+    surplus_ac = [0.0] * n     # PV exceeding house load
+
+    for i, s in enumerate(slots_in):
+        pv = max(0.0, s["pv_kw"] * SLOT_HOURS)
+        load = max(0.0, s["house_kw"] * SLOT_HOURS)
+        if pv >= load:
+            surplus_ac[i] = pv - load
+        else:
+            deficit_ac[i] = load - pv
+        if s["label"] in ev_labels or s["ts"] in ev_ts:
+            ev_lock[i] = True
+
+    def simulate_energy() -> List[float]:
+        """Return battery stored energy E[0..n] (length n+1)."""
+        e = [e_now] * (n + 1)
+        cur = e_now
+        for i in range(start_idx, n):
+            d_e = (solar_chg_ac[i] + grid_chg_ac[i]) * eta_c - (bat_dis_ac[i] / eta_d)
+            cur = cur + d_e
+            e[i + 1] = cur
+        return e
+
+    # --- Pass 1: Natural solar surplus charging + naive deficit discharging ---
+    cur = e_now
+    for i in range(start_idx, n):
+        if ev_lock[i]:
+            # Hold battery at 0 W during EV charging slots (do not discharge into car)
+            continue
+        if surplus_ac[i] > EPS:
+            can_chg_ac = min(surplus_ac[i], max_chg_slot, max(0.0, (e_max - cur) / eta_c))
+            solar_chg_ac[i] = can_chg_ac
+            cur += can_chg_ac * eta_c
+        elif deficit_ac[i] > EPS:
+            can_dis_ac = min(deficit_ac[i], max_dis_slot, max(0.0, (cur - e_min) * eta_d))
+            bat_dis_ac[i] = can_dis_ac
+            cur -= can_dis_ac / eta_d
+
+    # --- Pass 2: Peak-saving reallocation (cheap bridge -> expensive peak) ---
+    # Reallocate already-scheduled discharge from cheaper earlier slots to higher-
+    # priced uncovered peaks whenever doing so doesn't overflow solar headroom.
+    uncovered_order = sorted(
+        [i for i in range(start_idx, n) if (deficit_ac[i] - bat_dis_ac[i]) > EPS and not ev_lock[i]],
+        key=lambda i: slots_in[i]["price_ore"],
+        reverse=True,
+    )
+
+    for d in uncovered_order:
+        need_dis = min(deficit_ac[d] - bat_dis_ac[d], max_dis_slot - bat_dis_ac[d])
+        if need_dis <= EPS:
+            continue
+        p_d = slots_in[d]["price_ore"]
+
+        # Candidates: earlier slots currently discharging at a strictly lower price
+        # (prefer shifting from the cheapest bridge slot first!)
+        bridge_cands = sorted(
+            [c for c in range(start_idx, d) if bat_dis_ac[c] > EPS and slots_in[c]["price_ore"] < p_d - 0.5],
+            key=lambda c: slots_in[c]["price_ore"],
+        )
+        for c in bridge_cands:
+            if need_dis <= EPS:
+                break
+            e_traj = simulate_energy()
+            # Max extra stored energy allowed between c and d without exceeding e_max
+            max_stored_between = max(e_traj[c + 1 : d + 1])
+            room_stored = max(0.0, e_max - max_stored_between)
+            room_ac = room_stored * eta_d
+            shift_ac = min(need_dis, bat_dis_ac[c], room_ac)
+            if shift_ac > EPS:
+                bat_dis_ac[c] -= shift_ac
+                bat_dis_ac[d] += shift_ac
+                need_dis -= shift_ac
+                if bat_dis_ac[c] < 1e-4:
+                    bat_dis_ac[c] = 0.0
+                save_hold[c] = True
+
+    # --- Pass 3: Profitable chronological grid-to-battery arbitrage ---
+    # Re-sort remaining uncovered peak slots from highest price downward.
+    # For each peak d, buy from the cheapest earlier eligible slot g < d ONLY if:
+    #   1) p_d - p_g / eta_rt > wear_cost_ore   (strictly profitable after losses + wear)
+    #   2) Path SOC from g..d-1 stays <= E_max  (leaves full headroom for solar!)
+    #   3) g is not EV-reserved and not above max_charge_kw
+    uncovered_order = sorted(
+        [i for i in range(start_idx, n) if (deficit_ac[i] - bat_dis_ac[i]) > EPS and not ev_lock[i]],
+        key=lambda i: slots_in[i]["price_ore"],
+        reverse=True,
+    )
+
+    for d in uncovered_order:
+        need_dis = min(deficit_ac[d] - bat_dis_ac[d], max_dis_slot - bat_dis_slot_used(bat_dis_ac, d))
+        if need_dis <= EPS:
+            continue
+        p_d = slots_in[d]["price_ore"]
+        # Maximum grid charge price that still beats break-even + wear cost
+        max_buy_price = (p_d - wear_cost_ore) * eta_rt
+
+        buy_cands = sorted(
+            [
+                g for g in range(start_idx, d)
+                if not ev_lock[g]
+                and (solar_chg_ac[g] + grid_chg_ac[g]) < max_chg_slot - EPS
+                and slots_in[g]["price_ore"] < max_buy_price - 0.1
+            ],
+            key=lambda g: slots_in[g]["price_ore"],
+        )
+
+        for g in buy_cands:
+            if need_dis <= EPS:
+                break
+            e_traj = simulate_energy()
+            # Ensure adding energy at g doesn't overflow battery before d (protects solar headroom!)
+            max_stored_between = max(e_traj[g + 1 : d + 1])
+            room_stored = max(0.0, e_max - max_stored_between)
+            if room_stored <= EPS:
+                continue
+
+            # If g was currently discharging, avoid charging AND discharging in the same slot
+            if bat_dis_ac[g] > EPS:
+                continue
+
+            chg_cap_slot = max_chg_slot - (solar_chg_ac[g] + grid_chg_ac[g])
+            need_chg_ac = need_dis / eta_rt
+            room_chg_ac = room_stored / eta_c
+            buy_ac = min(need_chg_ac, chg_cap_slot, room_chg_ac)
+            if buy_ac <= EPS:
+                continue
+
+            deliver_ac = buy_ac * eta_rt
+            grid_chg_ac[g] += buy_ac
+            bat_dis_ac[d] += deliver_ac
+            need_dis -= deliver_ac
+
+    # Final trajectory & slot classification
+    e_final = simulate_energy()
+    slots_out: List[Dict[str, Any]] = []
+    totals = {
+        "solar_chg_kwh": 0.0,
+        "grid_chg_kwh": 0.0,
+        "bat_dis_kwh": 0.0,
+        "grid_buy_kwh": 0.0,
+        "grid_buy_dkk": 0.0,
+        "grid_charge_dkk": 0.0,
+        "avoided_peak_dkk": 0.0,
+        "wear_cost_dkk": 0.0,
+        "net_arbitrage_dkk": 0.0,
+        "mode_minutes": {"solar": 0, "grid": 0, "discharge": 0, "hold": 0, "idle": 0},
+    }
+
+    for i, s in enumerate(slots_in):
+        if i < start_idx:
+            # Past slot: emit SOC unavailable (null) & idle
+            slots_out.append({
+                "t": s["ts"],
+                "l": s["label"],
+                "m": "past",
+                "r": "past",
+                "soc": None,
+                "pv": round(s["pv_kw"], 3),
+                "load": round(s["house_kw"], 3),
+                "p": round(s["price_ore"], 1),
+                "kw": 0.0,
+            })
+            continue
+
+        sc = solar_chg_ac[i]
+        gc = grid_chg_ac[i]
+        bd = bat_dis_ac[i]
+        soc_end = round((e_final[i + 1] / battery_cap_kwh) * 100.0, 1)
+
+        if gc > 0.005:
+            mode = "grid"
+            reason = "grid_arbitrage"
+            bat_kw = -round(gc / SLOT_HOURS, 2)
+        elif sc > 0.005:
+            mode = "solar"
+            reason = "solar_charge"
+            bat_kw = -round(sc / SLOT_HOURS, 2)
+        elif bd > 0.005:
+            mode = "discharge"
+            reason = "peak_discharge"
+            bat_kw = round(bd / SLOT_HOURS, 2)
+        elif ev_lock[i]:
+            mode = "hold"
+            reason = "ev_lock"
+            bat_kw = 0.0
+        elif save_hold[i] and deficit_ac[i] > 0.005 and e_final[i] > e_min + 0.05:
+            mode = "hold"
+            reason = "save_for_peak"
+            bat_kw = 0.0
+        else:
+            mode = "idle"
+            reason = "reserve_empty" if e_final[i] <= e_min + 0.05 else "full_or_idle"
+            bat_kw = 0.0
+
+        # Accounting
+        grid_imp_house = max(0.0, deficit_ac[i] - bd)
+        grid_imp_total = grid_imp_house + gc
+        totals["solar_chg_kwh"] += sc
+        totals["grid_chg_kwh"] += gc
+        totals["bat_dis_kwh"] += bd
+        totals["grid_buy_kwh"] += grid_imp_total
+        totals["grid_buy_dkk"] += grid_imp_total * s["price_ore"] / 100.0
+        totals["grid_charge_dkk"] += gc * s["price_ore"] / 100.0
+        totals["mode_minutes"][mode] += 15
+
+        slots_out.append({
+            "t": s["ts"],
+            "l": s["label"],
+            "m": mode,
+            "r": reason,
+            "soc": soc_end,
+            "pv": round(s["pv_kw"], 3),
+            "load": round(s["house_kw"], 3),
+            "p": round(s["price_ore"], 1),
+            "kw": bat_kw,
+        })
+
+    # Compute arbitrage profit strictly attributable to grid-charged energy
+    grid_delivered_kwh = totals["grid_chg_kwh"] * eta_rt
+    if grid_delivered_kwh > EPS:
+        # Compare value of discharged energy vs cost of grid-charged energy
+        avg_chg_ore = (totals["grid_charge_dkk"] * 100.0) / totals["grid_chg_kwh"]
+        # Weighted average price of all discharge slots as good approximation for summary
+        dis_val_dkk = sum(
+            bat_dis_ac[i] * slots_in[i]["price_ore"] / 100.0
+            for i in range(start_idx, n)
+        )
+        avg_dis_ore = (dis_val_dkk * 100.0) / totals["bat_dis_kwh"] if totals["bat_dis_kwh"] > EPS else 0.0
+        totals["avoided_peak_dkk"] = grid_delivered_kwh * avg_dis_ore / 100.0
+        totals["wear_cost_dkk"] = grid_delivered_kwh * wear_cost_ore / 100.0
+        totals["net_arbitrage_dkk"] = totals["avoided_peak_dkk"] - totals["grid_charge_dkk"] - totals["wear_cost_dkk"]
+    else:
+        avg_chg_ore = 0.0
+
+    # Compact ranges per mode (for dashboard tables / debugging)
+    def merge_ranges(target_mode: str) -> List[Dict[str, Any]]:
+        out_r: List[Dict[str, Any]] = []
+        cs = ce = None
+        cr = None
+        for row in slots_out:
+            if row["m"] == target_mode:
+                s_dt = _utc_to_dk(dt.datetime.fromtimestamp(row["t"], tz=dt.timezone.utc))
+                e_dt = s_dt + dt.timedelta(minutes=15)
+                if ce is not None and s_dt == ce and row["r"] == cr:
+                    ce = e_dt
+                else:
+                    if cs is not None:
+                        out_r.append(_fmt_range(cs, ce, cr))
+                    cs, ce, cr = s_dt, e_dt, row["r"]
+            else:
+                if cs is not None:
+                    out_r.append(_fmt_range(cs, ce, cr))
+                    cs = ce = cr = None
+        if cs is not None:
+            out_r.append(_fmt_range(cs, ce, cr))
+        return out_r
+
+    def _fmt_range(cs: dt.datetime, ce: dt.datetime, reason: Optional[str]) -> Dict[str, Any]:
+        mins = int(round((ce - cs).total_seconds() / 60.0))
+        end_str = ce.strftime("%H:%M") if cs.date() == ce.date() else ce.strftime("%d/%m %H:%M")
+        return {"range": f"{cs.strftime('%d/%m %H:%M')}–{end_str}", "min": mins, "reason": reason}
+
+    active_slot = slots_out[start_idx] if start_idx < n else None
+    predicted_today_kwh = 0.0
+    dk_today = _utc_to_dk(now_utc).date()
+    for s in slots_in:
+        if s["dk_dt"].date() == dk_today:
+            predicted_today_kwh += s["house_kw"] * SLOT_HOURS
+
+    # Round summary
+    summary = {
+        "battery_cap_kwh": battery_cap_kwh,
+        "current_soc_pct": round(current_soc_pct, 1),
+        "min_soc_pct": round(min_soc_pct, 1),
+        "eta_rt": round(eta_rt, 3),
+        "wear_cost_ore": round(wear_cost_ore, 1),
+        "predicted_today_kwh": round(predicted_today_kwh, 2),
+        "solar_forecast_today_kwh": round(sum(s["pv_kw"] * SLOT_HOURS for s in slots_in if s["dk_dt"].date() == dk_today), 2),
+        "solar_forecast_tomorrow_kwh": round(sum(s["pv_kw"] * SLOT_HOURS for s in slots_in if s["dk_dt"].date() == dk_today + dt.timedelta(days=1)), 2),
+        "solar_chg_kwh": round(totals["solar_chg_kwh"], 2),
+        "grid_chg_kwh": round(totals["grid_chg_kwh"], 2),
+        "avg_grid_chg_ore": round(avg_chg_ore, 1),
+        "bat_dis_kwh": round(totals["bat_dis_kwh"], 2),
+        "grid_buy_kwh": round(totals["grid_buy_kwh"], 2),
+        "grid_buy_dkk": round(totals["grid_buy_dkk"], 2),
+        "grid_charge_dkk": round(totals["grid_charge_dkk"], 2),
+        "avoided_peak_dkk": round(totals["avoided_peak_dkk"], 2),
+        "wear_cost_dkk": round(totals["wear_cost_dkk"], 2),
+        "net_arbitrage_dkk": round(totals["net_arbitrage_dkk"], 2),
+        "mode_minutes": totals["mode_minutes"],
+    }
+
+    return {
+        "updated": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "active_mode": active_slot["m"] if active_slot else "idle",
+        "active_reason": active_slot["r"] if active_slot else "no_data",
+        "active_kw": active_slot["kw"] if active_slot else 0.0,
+        "summary": summary,
+        "ranges": {
+            "grid": merge_ranges("grid"),
+            "hold": merge_ranges("hold"),
+            "solar": merge_ranges("solar"),
+            "discharge": merge_ranges("discharge"),
+        },
+        "slots": slots_out,
+    }
+
+
+def bat_dis_slot_used(bat_dis_ac: List[float], idx: int) -> float:
+    return bat_dis_ac[idx]
+
+
+# ---------------------------------------------------------------------------
+# Daily non-EV house consumption auto-learner (reads HA SQLite stats)
+# ---------------------------------------------------------------------------
+def learn_from_ha_db(profile_path: Path = PROFILE_PATH, db_path: Path = DB_PATH, days: int = 14) -> Dict[str, Any]:
+    """Update house_profile.json using recent hourly SMA Home Manager stats
+    minus EV charger meter reading (Wh -> kWh).
+    """
+    profile = load_house_profile(profile_path)
+    if not db_path.exists():
+        return profile
+
+    since_ts = int((dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).timestamp())
+    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+    db.row_factory = sqlite3.Row
+    try:
+        meta = {
+            r["statistic_id"]: r["id"]
+            for r in db.execute("SELECT id, statistic_id FROM statistics_meta")
+        }
+
+        def read_hourly_deltas(stat_id: str, scale: float = 1.0) -> Dict[int, float]:
+            mid = meta.get(stat_id)
+            if mid is None:
+                return {}
+            rows = db.execute(
+                "SELECT start_ts, sum FROM statistics WHERE metadata_id = ? AND start_ts >= ? ORDER BY start_ts ASC",
+                (mid, since_ts),
+            ).fetchall()
+            out: Dict[int, float] = {}
+            prev = None
+            for r in rows:
+                if r["sum"] is None:
+                    continue
+                v = float(r["sum"])
+                if prev is not None:
+                    d = (v - prev) * scale
+                    if 0.0 <= d <= 50.0:  # sanity cap
+                        out[int(r["start_ts"])] = d
+                prev = v
+            return out
+
+        grid_imp = read_hourly_deltas("sensor.sn_3012375391_metering_total_absorbed", 1.0)
+        grid_exp = read_hourly_deltas("sensor.sn_3012375391_metering_total_yield", 1.0)
+        pv_gen = read_hourly_deltas("sensor.sn_3012375391_pv_gen_meter", 1.0)
+        bat_chg = read_hourly_deltas("sensor.sn_3012375391_battery_charge_total", 1.0)
+        bat_dis = read_hourly_deltas("sensor.sn_3012375391_battery_discharge_total", 1.0)
+        # IMPORTANT: SMA eCharger meter reading is in Wh! Scale by 1/1000 -> kWh
+        ev_kwh = read_hourly_deltas("sensor.smaev_3023614148_charging_station_meter_reading", 0.001)
+    finally:
+        db.close()
+
+    buckets: Dict[str, List[List[float]]] = {
+        "weekday_winter_kw": [[] for _ in range(24)],
+        "weekend_winter_kw": [[] for _ in range(24)],
+        "weekday_summer_kw": [[] for _ in range(24)],
+        "weekend_summer_kw": [[] for _ in range(24)],
+    }
+    valid_hours = 0
+    for ts, imp in grid_imp.items():
+        if ts not in grid_exp or ts not in pv_gen:
+            continue
+        house = imp - grid_exp[ts] + pv_gen[ts] - bat_chg.get(ts, 0.0) + bat_dis.get(ts, 0.0) - ev_kwh.get(ts, 0.0)
+        # Filter invalid/negative or unlogged EV spike hours (> 4.5 kWh/h non-EV? still keep normal cooking)
+        if house < 0.05 or house > 6.0:
+            continue
+        dk = _utc_to_dk(dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc))
+        is_we = dk.weekday() >= 5
+        is_win = dk.month in (10, 11, 12, 1, 2, 3)
+        key = f"{'weekend' if is_we else 'weekday'}_{'winter' if is_win else 'summer'}_kw"
+        buckets[key][dk.hour].append(house)
+        valid_hours += 1
+
+    # Exponential moving average blend with existing baseline (so 1 odd day never ruins curve)
+    alpha = 0.25
+    for key, hrs in buckets.items():
+        base = list(profile.get(key) or profile["default_kw"])
+        for h in range(24):
+            if len(hrs[h]) >= 2:
+                avg_h = sum(hrs[h]) / len(hrs[h])
+                base[h] = round((1.0 - alpha) * base[h] + alpha * avg_h, 3)
+        profile[key] = base
+
+    profile["updated"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    profile["learned_days"] = int(profile.get("learned_days", 0)) + (1 if valid_hours >= 12 else 0)
+    profile["last_learn_hours"] = valid_hours
+
+    profile_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = profile_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+    tmp.replace(profile_path)
+    return profile
+
+
+# ---------------------------------------------------------------------------
+# Slot builder from Energi Data Service price list + Solcast + house profile
+# ---------------------------------------------------------------------------
+def build_slots(
+    raw_prices: List[Dict[str, Any]],
+    solcast_15m: Dict[int, float],
+    profile: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    by_ts: Dict[int, float] = {}
+    for entry in raw_prices:
+        h = entry.get("hour") or entry.get("t") or entry.get("h")
+        p = entry.get("price") if "price" in entry else (entry.get("p") if "p" in entry else None)
+        if h is None or p is None:
+            continue
+        if isinstance(h, (int, float)):
+            t_utc = dt.datetime.fromtimestamp(float(h), tz=dt.timezone.utc)
+        else:
+            t_utc = _parse_iso_to_utc(str(h))
+        t_f = _floor_15(t_utc)
+        by_ts[int(t_f.timestamp())] = float(p)
+
+    # Auto-expand 60-min prices to 15-min slots if needed
+    ts_sorted = sorted(by_ts.keys())
+    if len(ts_sorted) >= 2 and (ts_sorted[1] - ts_sorted[0]) >= 3000:
+        expanded: Dict[int, float] = {}
+        for ts in ts_sorted:
+            for m in (0, 15, 30, 45):
+                expanded[ts + m * 60] = by_ts[ts]
+        by_ts = expanded
+        ts_sorted = sorted(by_ts.keys())
+
+    slots: List[Dict[str, Any]] = []
+    for ts in ts_sorted:
+        utc_dt = dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc)
+        dk_dt = _utc_to_dk(utc_dt)
+        slots.append({
+            "ts": ts,
+            "dk_dt": dk_dt,
+            "label": dk_dt.strftime("%d/%m %H:%M"),
+            "price_ore": by_ts[ts],
+            "pv_kw": solcast_15m.get(ts, 0.0),
+            "house_kw": predict_house_kw(profile, dk_dt),
+        })
+    return slots
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="48h chronological home battery optimizer")
+    parser.add_argument("--input-json", help="JSON payload string (from HA shell_command)")
+    parser.add_argument("--input-file", help="Path to JSON payload file (for testing)")
+    parser.add_argument("--solcast-file", default=str(SOLCAST_PATH))
+    parser.add_argument("--profile-file", default=str(PROFILE_PATH))
+    parser.add_argument("--output-file", default=str(OUT_PATH))
+    parser.add_argument("--learn", action="store_true", help="Update house_profile.json from HA SQLite stats")
+    parser.add_argument("--print-summary", action="store_true")
+    args = parser.parse_args()
+
+    profile_path = Path(args.profile_file)
+    if args.learn:
+        prof = learn_from_ha_db(profile_path=profile_path)
+        print(f"Learned profile: {prof.get('last_learn_hours', 0)} valid hours")
+        if not args.input_json and not args.input_file:
+            return
+
+    if args.input_file:
+        payload = json.loads(Path(args.input_file).read_text(encoding="utf-8"))
+    elif args.input_json:
+        payload = json.loads(args.input_json)
+    else:
+        payload = json.loads(sys.stdin.read())
+
+    now_str = payload.get("now")
+    now_utc = _parse_iso_to_utc(now_str) if now_str else dt.datetime.now(dt.timezone.utc)
+    raw_prices = payload.get("prices") or (payload.get("raw_today") or []) + (payload.get("raw_tomorrow") or [])
+    ev_labels = set(payload.get("ev_reserved") or [])
+
+    profile = load_house_profile(profile_path)
+    solcast_15m = load_solcast_15m(Path(args.solcast_file))
+
+    # Closed-loop read of rolling 12m marginal efficiency & real effective capacity
+    default_eta = float(profile.get("efficiency", {}).get("round_trip_marginal_2026", 0.858))
+    default_cap = 12.8
+    if HEALTH_PATH.exists():
+        try:
+            hdata = json.loads(HEALTH_PATH.read_text(encoding="utf-8"))
+            r12_marg = hdata.get("rolling_12m", {}).get("marg_eff_pct")
+            if r12_marg is not None:
+                default_eta = max(0.70, min(0.95, float(r12_marg) / 100.0))
+            eff_cap = hdata.get("totals", {}).get("effective_cap_kwh")
+            if eff_cap is not None and 5.0 <= float(eff_cap) <= 30.0:
+                default_cap = float(eff_cap)
+        except Exception:
+            pass
+
+    if "solcast_override_15m" in payload:
+        solcast_15m = {int(k): float(v) for k, v in payload["solcast_override_15m"].items()}
+
+    slots = build_slots(raw_prices, solcast_15m, profile)
+    if not slots:
+        raise ValueError("No valid price slots supplied")
+
+    # Allow live SOH % override from HA directly
+    soh_override = payload.get("soh_pct")
+    if soh_override is not None and 50.0 <= float(soh_override) <= 105.0:
+        cap_kwh = 12.8 * float(soh_override) / 100.0
+    else:
+        cap_kwh = float(payload.get("battery_cap_kwh", default_cap))
+
+    plan = optimize_plan(
+        slots_in=slots,
+        now_utc=now_utc,
+        battery_cap_kwh=cap_kwh,
+        current_soc_pct=float(payload.get("soc", 25.0)),
+        min_soc_pct=float(payload.get("min_soc", 25.0)),
+        max_charge_kw=float(payload.get("max_charge_kw", 5.0)),
+        max_discharge_kw=float(payload.get("max_discharge_kw", 8.0)),
+        eta_rt=float(payload.get("eta_rt", default_eta)),
+        wear_cost_ore=float(payload.get("wear_cost_ore", 117.8)),
+        ev_reserved_labels=ev_labels,
+    )
+
+    out_path = Path(args.output_file)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(plan, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(out_path)
+
+    if args.print_summary:
+        print(json.dumps({
+            "active_mode": plan["active_mode"],
+            "active_reason": plan["active_reason"],
+            "summary": plan["summary"],
+            "ranges": plan["ranges"],
+        }, indent=2, ensure_ascii=False))
+    else:
+        print(f"Wrote {out_path}: {len(plan['slots'])} slots, {out_path.stat().st_size} bytes, active={plan['active_mode']}")
+
+
+if __name__ == "__main__":
+    main()

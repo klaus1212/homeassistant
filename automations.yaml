@@ -44,6 +44,8 @@
         - binary_sensor.battery_grid_charge_window
         - input_boolean.battery_grid_charge_enabled
         - input_boolean.ev_battery_lock_enabled
+        - input_boolean.battery_optimizer_live_control
+        - sensor.battery_plan_status
     - trigger: numeric_state
       entity_id: sensor.smaev_3023614148_charging_station_power
       above: 500
@@ -81,8 +83,48 @@
             - action: script.sma_battery_set_power
               data:
                 watts: 0
-        # Priority 2: Grid charge during cheapest non-overlapping slots, capped so total <= 16 kW
+        # Priority 2A: New 48h optimizer HOLD (blå: save stored charge for higher-priced peaks)
         - conditions:
+            - condition: state
+              entity_id: input_boolean.battery_optimizer_live_control
+              state: "on"
+            - condition: state
+              entity_id: sensor.battery_plan_status
+              state: "hold"
+          sequence:
+            - action: script.sma_battery_set_power
+              data:
+                watts: 0
+        # Priority 2B: New 48h optimizer GRID CHARGE (grøn), capped so total <= 16 kW
+        - conditions:
+            - condition: state
+              entity_id: input_boolean.battery_optimizer_live_control
+              state: "on"
+            - condition: state
+              entity_id: input_boolean.battery_grid_charge_enabled
+              state: "on"
+            - condition: state
+              entity_id: sensor.battery_plan_status
+              state: "grid"
+            - condition: numeric_state
+              entity_id: sensor.sn_3012375391_battery_soc_total
+              below: 100
+          sequence:
+            - action: script.sma_battery_set_power
+              data:
+                watts: >
+                  {%- set max_grid_w = 16000 %}
+                  {%- set slider_w = (states('input_number.battery_grid_charge_power_w') | float(8)) * 1000 %}
+                  {%- set grid_w = states('sensor.sn_3012375391_metering_power_absorbed') | float(0) %}
+                  {%- set bat_chg_w = states('sensor.sn_3012375391_battery_power_charge_total') | float(0) %}
+                  {%- set house_w = [0, grid_w - bat_chg_w] | max %}
+                  {%- set safe_w = [0, [slider_w, max_grid_w - house_w] | min] | max | int %}
+                  {{ -safe_w if safe_w >= 500 else 0 }}
+        # Priority 2C: Legacy rule when new optimizer live control is OFF
+        - conditions:
+            - condition: state
+              entity_id: input_boolean.battery_optimizer_live_control
+              state: "off"
             - condition: state
               entity_id: input_boolean.battery_grid_charge_enabled
               state: "on"
@@ -207,3 +249,45 @@
         entity_id: input_text.ev_target_soc_input
       data:
         value: "{{ states('input_number.ev_target_soc') | float(80) | round(0) | int }}"
+
+- id: battery_planner_update
+  alias: "Batteriplan: Opdater 48t optimeringsplan"
+  description: >
+    Beregner kronologisk 48t Opladnings-/Afladningsplan til /config/www/battery_plan.json
+    hvert kvarter og når priser, slitagepris eller EV-plan ændrer sig.
+  mode: single
+  triggers:
+    - trigger: time_pattern
+      minutes: /15
+      seconds: 20
+    - trigger: homeassistant
+      event: start
+    - trigger: state
+      entity_id:
+        - input_number.battery_cost_eur
+        - input_number.battery_eur_dkk_rate
+        - input_number.battery_warranty_cycles
+        - input_number.battery_expected_cycles
+        - input_number.battery_manual_cost_ore
+        - input_select.battery_wear_cost_mode
+        - input_number.battery_grid_charge_power_w
+        - input_boolean.ev_smart_charging_enabled
+        - binary_sensor.ev_smart_charge_window
+  conditions:
+    - condition: template
+      value_template: "{{ (state_attr('sensor.vaerksted_energi_data_service', 'raw_today') or []) | length > 0 }}"
+  actions:
+    - action: shell_command.run_battery_planner
+
+- id: battery_health_update_nightly
+  alias: "Batterisundhed: Opdater årlig/rullende JSON & forbrugsprofil (03:15)"
+  description: >
+    Opdaterer www/battery_health.json med nye opladnings-/afladningstal og live SOH %
+    og opdaterer husets ikke-EV forbrugsprofil i data/house_profile.json.
+  mode: single
+  triggers:
+    - trigger: time
+      at: "03:15:30"
+  actions:
+    - action: shell_command.update_battery_health
+    - action: shell_command.learn_house_profile
