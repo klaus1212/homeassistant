@@ -33,6 +33,7 @@ Encryptionkey: !secret ha_encryption_key
   - **IP:** !secret sma_ev_charger_ip
   - **Max charge power:** 11 kW / 22 kW (3-phase)
   - **IMPORTANT unit quirk:** `sensor.smaev_3023614148_charging_station_meter_reading` is in **`Wh`** (must divide by `1000.0` for `kWh`).
+- **HACS-safe UI mode label:** `input_select.ev_charging_mode` syncs bidirectionally with `select.smaev_3023614148_operating_mode_of_charge_session` so `optimized_charging` displays as **`"Charging with PV surplus"`** without modifying `custom_components/smaev/`.
 - **EV:** BMW iX3 50 xDrive (NA5)
   - **Integration:** `kvanbiesen/bmw-cardata-ha` **v5.4.2** (BMW CarData API + Streaming)
   - **Capacity quirk:** `sensor.vaerksted_ix3_50_xdrive_battery_hv_energy_content` reports max pack size (`~109 kWh`), NOT remaining energy — always calculate energy from `battery_ev_state_of_charge × battery_hv_max_size` (`108.96 kWh`).
@@ -107,12 +108,12 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 - **EV (daily, monthly & yearly):** `elbil_{energi,omkostning}_{i_dag,maned,ar}`
 
 ### Battery Economics, Health & Optimizer Sensors/Helpers
-- **Helpers:** `input_boolean.battery_optimizer_live_control` (default **`off`**), `input_select.battery_wear_cost_mode` (`Forventet levetid` / `Garanti` / `Manuel`, default **`Forventet levetid`**), `input_number.battery_cost_eur` (`9098.87`), `input_number.battery_eur_dkk_rate` (`7.46`), `input_number.battery_warranty_cycles` (`3010`), `input_number.battery_expected_cycles` (`4500`), `input_number.battery_manual_cost_ore` (`46 øre`)
+- **Helpers:** `input_boolean.battery_optimizer_live_control` (persists across restarts), `input_select.battery_wear_cost_mode` (`Forventet levetid` / `Garanti` / `Manuel`, default **`Forventet levetid`**), `input_number.battery_cost_eur` (`9098.87`), `input_number.battery_eur_dkk_rate` (`7.46`), `input_number.battery_warranty_cycles` (`3010`), `input_number.battery_expected_cycles` (`4500`), `input_number.battery_manual_cost_ore` (`46 øre`)
 - **Calculated / Live:** `sensor.batteri_pris_dkk`, `sensor.batteri_pris_pr_kwh_garanti` (`176.2 øre/kWh`), `sensor.batteri_pris_pr_kwh_forventet` (`117.8 øre/kWh`), `sensor.batteri_aktiv_slitagepris`, `sensor.batteri_backup_reserve_soc` (Modbus `40723`, fallback `25%`), `sensor.batteri_soh_historik` (`state_class: measurement`), `sensor.batteri_cyklusser_total`, `sensor.batteri_virkningsgrad_arlig`, `sensor.batteri_virkningsgrad_rullende`, `sensor.batteri_forventet_dagsforbrug`
 - **JSON Summary (`command_line`):** `sensor.battery_health_summary` (`1800s`), `sensor.battery_plan_status` (`60s`)
 
 ### EV Smart Charging Helpers
-- `input_boolean.ev_smart_charging_enabled`, `input_boolean.ev_battery_lock_enabled` (`initial: true`)
+- `input_boolean.ev_smart_charging_enabled`, `input_boolean.ev_battery_lock_enabled` (persists across restarts; on `Elbil → Smart elbilsladning`)
 - `input_datetime.ev_departure_deadline`, `input_number.ev_charge_power_kw`
 - `input_number.ev_target_soc` (`10–100%`, default `80%`) ↔ `input_text.ev_target_soc_input` (bidirectional sync automations)
 - `sensor.elbil_mangler_energi`, `binary_sensor.ev_smart_charge_window`, `sensor.ev_smart_charge_plan`
@@ -129,7 +130,7 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 
 ## Live Automations (`automations.yaml`)
 1. **`Solcast: Controlled API Updates`** — every 3 h in daylight + 10 min before sunset.
-2. **`EV Charger: Smart Charging Before Deadline`** — activates `boost_charging` during cheapest slots before `ev_departure_deadline` (15-min auto-detected).
+2. **`EV Charger: Smart Charging Before Deadline`** — activates `boost_charging` during cheapest slots before `ev_departure_deadline` (15-min auto-detected); falls back to `optimized_charging` (PV surplus) outside the window.
 3. **`SMA Battery: Grid Charge & EV Discharge Lock` (`sma_battery_ev_arbiter`)** — refreshes every 5 min + immediate `fuse_guard` above `15,500 W`:
    - Priority 1: Hold battery at `0 W` whenever EV charger `> 500 W` (and lock enabled or battery window active).
    - Priority 2A/2B (when `battery_optimizer_live_control` is `on`): Hold `0 W` on `hold`, or force-charge on `grid` capped at `min(slider_w, 16000 - (grid_w - bat_chg_w))`.

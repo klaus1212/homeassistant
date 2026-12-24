@@ -51,11 +51,9 @@ input_boolean:
   ev_battery_lock_enabled:
     name: "Lås batteri ved elbilsladning"
     icon: mdi:battery-lock
-    initial: true
   battery_optimizer_live_control:
     name: "Aktiv 48t batteristyring (hold/lad)"
     icon: mdi:robot
-    initial: false
 
 input_select:
   battery_wear_cost_mode:
@@ -66,6 +64,14 @@ input_select:
       - "Manuel"
     initial: "Forventet levetid"
     icon: mdi:calculator-variant
+  ev_charging_mode:
+    name: "Driftstilstand (elbil)"
+    options:
+      - "Boost charging"
+      - "Charging with PV surplus"
+      - "Charging with setpoint"
+      - "Charge stop"
+    icon: mdi:ev-plug-type2
 
 input_datetime:
   ev_departure_deadline:

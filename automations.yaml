@@ -157,7 +157,8 @@
   alias: "EV Charger: Smart Charging Before Deadline (Rule 2)"
   description: >
     Uses Energi Data Service raw_today/raw_tomorrow import prices to charge the
-    EVC22-3AC-20 during the cheapest hours before EV Departure Deadline.
+    EVC22-3AC-20 (boost_charging) during the cheapest hours before EV Departure
+    Deadline, and falls back to optimized_charging (PV surplus) outside the window.
   mode: single
   triggers:
     - trigger: state
@@ -195,7 +196,7 @@
           target:
             entity_id: select.smaev_3023614148_operating_mode_of_charge_session
           data:
-            option: charge_stop
+            option: optimized_charging
 
 - id: update_el_historik_nightly
   alias: "El Historik: Opdater månedlig JSON (03:15)"
@@ -291,3 +292,55 @@
   actions:
     - action: shell_command.update_battery_health
     - action: shell_command.learn_house_profile
+
+- id: ev_charging_mode_to_charger
+  alias: "Elbil Driftstilstand: Visningsvalg → Ladestander"
+  description: Opdaterer SMA eCharger når der vælges i input_select.ev_charging_mode (HACS-sikker).
+  mode: single
+  triggers:
+    - trigger: state
+      entity_id: input_select.ev_charging_mode
+  variables:
+    mode_map:
+      "Boost charging": "boost_charging"
+      "Charging with PV surplus": "optimized_charging"
+      "Charging with setpoint": "setpoint_charging"
+      "Charge stop": "charge_stop"
+    target_opt: "{{ mode_map.get(states('input_select.ev_charging_mode')) }}"
+  conditions:
+    - condition: template
+      value_template: >
+        {{ target_opt is not none and states('select.smaev_3023614148_operating_mode_of_charge_session') != target_opt }}
+  actions:
+    - action: select.select_option
+      target:
+        entity_id: select.smaev_3023614148_operating_mode_of_charge_session
+      data:
+        option: "{{ target_opt }}"
+
+- id: ev_charging_mode_from_charger
+  alias: "Elbil Driftstilstand: Ladestander → Visningsvalg"
+  description: Holder input_select.ev_charging_mode synkroniseret med SMA eCharger (inkl. opstart).
+  mode: single
+  triggers:
+    - trigger: state
+      entity_id: select.smaev_3023614148_operating_mode_of_charge_session
+    - trigger: homeassistant
+      event: start
+  variables:
+    rev_map:
+      "boost_charging": "Boost charging"
+      "optimized_charging": "Charging with PV surplus"
+      "setpoint_charging": "Charging with setpoint"
+      "charge_stop": "Charge stop"
+    target_label: "{{ rev_map.get(states('select.smaev_3023614148_operating_mode_of_charge_session')) }}"
+  conditions:
+    - condition: template
+      value_template: >
+        {{ target_label is not none and states('input_select.ev_charging_mode') != target_label }}
+  actions:
+    - action: input_select.select_option
+      target:
+        entity_id: input_select.ev_charging_mode
+      data:
+        option: "{{ target_label }}"
