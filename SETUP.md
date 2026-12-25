@@ -86,7 +86,7 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 - **Solcast PV Forecast** (`v4.7.0`) — local 30-min cache in `solcast_solar/solcast.json`
 - **BMW CarData** (`kvanbiesen/bmw-cardata-ha v5.4.2`) — BMW iX3 50 xDrive (NA5)
 - **Blueprint Studio** (`v3.0.8`)
-- **Frontend:** `apexcharts-card` (`v3.2.0`), `bmw-cardata-vehicle-card.js` (`v5.4.2`), `battery-timeline-card.js` (`?v=3`)
+- **Frontend:** `apexcharts-card` (`v3.2.0`), `power-flow-card-plus` (`v0.6.2`), `bmw-cardata-vehicle-card.js` (`v5.4.2`), `battery-timeline-card.js` (`?v=3`)
 
 ## Key Helpers & Sensors (`configuration.yaml`)
 ### Price & History Sensors
@@ -120,9 +120,9 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 
 ## Dashboard Layout (Danish, 5 Tabs)
 1. **`Hjem` (3-col masonry):**
-   - Col 1: Weather (`weather.forecast_hjem`, hourly 48h forecast) + weather `history-graph` + `Sol & Batteri`
-   - Col 2: `Dagens Nøgletal` + `Ladeplan` (shows `dd/mm 00:00–00:00 | 0 min` / `0 t` when disabled; reads directly from `sensor.battery_plan_status`) + `Smart opladning (batteri)` (single optimizer controls incl. `Plan-horisont` `48 timer` / `24 timer`)
-   - Col 3 (aligned 48h `vertical-stack`): **`Købs/ Salgspriser`** (`Købspris` / `Salgspris`) → **`Batteri`** (`custom:battery-timeline-card`) → **`Opladning/ Afladning`** (SOC % + Solcast 48t kW + actual SMA PV kW via 5-min statistics)
+   - Col 1: Weather (`weather.forecast_hjem`, hourly 48h forecast) + weather `history-graph` + **`Solprognose`** (Solcast remaining/tomorrow) + **`Energiflow`** (`power-flow-card-plus` with live Solar, Grid, Battery+SOC, Home, and `BMW iX3`)
+   - Col 2: `Dagens Nøgletal` + `Ladeplan` (shows `dd/mm 00:00–00:00 | 0 min` / `0 t` when disabled; reads directly from `sensor.battery_plan_status`) + `Hjemmebatteri` (single optimizer controls incl. `Plan-horisont` `48 timer` / `24 timer`)
+   - Col 3 (aligned 48h `vertical-stack`): **`Købs/ Salgspriser`** (`Købspris` / `Salgspris`) → **`Batteri`** (`custom:battery-timeline-card`) → **`Opladning/ Afladning`** (SOC % + Solcast 48t kW + actual SMA PV kW via 5-min statistics, live `Faktisk sol (i dag)` Wh in header)
 2. **`Historie` (2-col sections):** Monthly economy, price history, self-consumption kWh, cumulative economy (2023 → now, from `/local/el_historik_monthly.json`)
 3. **`Batteri` (3-col sections):** Annual balance (with `15/02/25` expansion marker), efficiency over time (monthly raw + rolling 12m raw + rolling 12m marginal), SOH % & measured usable AC kWh, module history markdown, `Batteriøkonomi & slitage` (with `Aktiv Slitagepris` right under `Slitagepris-metode` and conditional `Manuel slitagepris` row)
 4. **`Elbil` (3-col sections):** BMW iX3 vehicle image + `Bilstatus`, `Ladeplan` + `Smart elbilsladning`, `Elbil forbrug & omkostning` + `Dæktryk` + `Sidste tur & klimatisering`
