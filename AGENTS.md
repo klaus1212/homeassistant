@@ -12,7 +12,7 @@ Read [SETUP.md](./SETUP.md) for current hardware, entities, dashboards, and auto
 - **Never** edit `.storage/lovelace.lovelace`, `.storage/lovelace_resources`, or `home-assistant_v2.db` while Home Assistant is running. Always ask the user to stop HA (`sudo /usr/syno/bin/synopkg stop homeassistant`) first, and save a timestamped backup in `H:\config\backups\` before modifying.
 - When running Python scripts manually on DS218play that write to `www/`, execute as the HA user so ownership stays intact:
   `sudo -u $(stat -c '%U' /volume1/@appdata/homeassistant/config/www) /bin/python3 /volume1/@appdata/homeassistant/config/tools/<script>.py`
-- Keep `input_boolean.battery_optimizer_live_control` changes conservative: always dry-run and present battery optimization changes before enabling live Modbus control.
+- Always dry-run and present battery optimization changes before applying live Modbus control logic.
 - Do **not** suggest storing plaintext `sudo` passwords or broad passwordless `sudo`.
 
 ## Performance (DS218play)

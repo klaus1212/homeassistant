@@ -26,25 +26,24 @@
     data: {}
 
 - id: sma_battery_ev_arbiter
-  alias: "SMA Battery: Grid Charge (Rule 1) & EV Discharge Lock (Rule 3)"
+  alias: "SMA Battery: Optimized Plan & EV Discharge Lock"
   description: >
     Coordinates STP8.0-3SE-40 Modbus TCP control (registers 40151/40149) with
-    25 A (~16 kW) fuse protection.
+    25 A (~16 kW) fuse protection using the single battery_planner.py plan.
     Priority:
       1) While EV charges (> 500 W), hold battery at 0 W (lock discharge AND
          prevent simultaneous grid charge during EV charging).
-      2) Else force-charge battery during cheapest non-overlapping slots,
+      2) Hold battery at 0 W when plan mode is 'hold' (save charge for peak).
+      3) Force-charge when plan mode is 'grid' and grid charging is enabled,
          dynamically capped so (house load + battery charge) <= 16 kW.
-      3) Else release to normal SMA operation.
+      4) Else release to normal SMA operation.
     Refreshes every 5 minutes to prevent inverter setpoint timeout / SHM 2.0 override.
   mode: single
   triggers:
     - trigger: state
       entity_id:
-        - binary_sensor.battery_grid_charge_window
         - input_boolean.battery_grid_charge_enabled
         - input_boolean.ev_battery_lock_enabled
-        - input_boolean.battery_optimizer_live_control
         - sensor.battery_plan_status
     - trigger: numeric_state
       entity_id: sensor.smaev_3023614148_charging_station_power
@@ -76,18 +75,20 @@
                 - condition: state
                   entity_id: input_boolean.ev_battery_lock_enabled
                   state: "on"
-                - condition: state
-                  entity_id: binary_sensor.battery_grid_charge_window
-                  state: "on"
+                - condition: and
+                  conditions:
+                    - condition: state
+                      entity_id: input_boolean.battery_grid_charge_enabled
+                      state: "on"
+                    - condition: state
+                      entity_id: sensor.battery_plan_status
+                      state: "grid"
           sequence:
             - action: script.sma_battery_set_power
               data:
                 watts: 0
-        # Priority 2A: New 48h optimizer HOLD (blå: save stored charge for higher-priced peaks)
+        # Priority 2: Optimizer HOLD (blå: save stored charge for higher-priced peaks)
         - conditions:
-            - condition: state
-              entity_id: input_boolean.battery_optimizer_live_control
-              state: "on"
             - condition: state
               entity_id: sensor.battery_plan_status
               state: "hold"
@@ -95,42 +96,14 @@
             - action: script.sma_battery_set_power
               data:
                 watts: 0
-        # Priority 2B: New 48h optimizer GRID CHARGE (grøn), capped so total <= 16 kW
+        # Priority 3: Optimizer GRID CHARGE (grøn), capped so total <= 16 kW
         - conditions:
-            - condition: state
-              entity_id: input_boolean.battery_optimizer_live_control
-              state: "on"
             - condition: state
               entity_id: input_boolean.battery_grid_charge_enabled
               state: "on"
             - condition: state
               entity_id: sensor.battery_plan_status
               state: "grid"
-            - condition: numeric_state
-              entity_id: sensor.sn_3012375391_battery_soc_total
-              below: 100
-          sequence:
-            - action: script.sma_battery_set_power
-              data:
-                watts: >
-                  {%- set max_grid_w = 16000 %}
-                  {%- set slider_w = (states('input_number.battery_grid_charge_power_w') | float(8)) * 1000 %}
-                  {%- set grid_w = states('sensor.sn_3012375391_metering_power_absorbed') | float(0) %}
-                  {%- set bat_chg_w = states('sensor.sn_3012375391_battery_power_charge_total') | float(0) %}
-                  {%- set house_w = [0, grid_w - bat_chg_w] | max %}
-                  {%- set safe_w = [0, [slider_w, max_grid_w - house_w] | min] | max | int %}
-                  {{ -safe_w if safe_w >= 500 else 0 }}
-        # Priority 2C: Legacy rule when new optimizer live control is OFF
-        - conditions:
-            - condition: state
-              entity_id: input_boolean.battery_optimizer_live_control
-              state: "off"
-            - condition: state
-              entity_id: input_boolean.battery_grid_charge_enabled
-              state: "on"
-            - condition: state
-              entity_id: binary_sensor.battery_grid_charge_window
-              state: "on"
             - condition: numeric_state
               entity_id: sensor.sn_3012375391_battery_soc_total
               below: 100
@@ -265,6 +238,8 @@
       event: start
     - trigger: state
       entity_id:
+        - input_boolean.battery_grid_charge_enabled
+        - input_select.battery_forecast_horizon
         - input_number.battery_cost_eur
         - input_number.battery_eur_dkk_rate
         - input_number.battery_warranty_cycles

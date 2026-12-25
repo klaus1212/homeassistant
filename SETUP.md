@@ -77,7 +77,7 @@ Encryptionkey: !secret ha_encryption_key
 To avoid freezing the DS218play on multi-year SQLite queries, all history, battery health, and 48h planning charts read compact JSON files in `H:\config\www\` (`/local/...`):
 - **`tools/update_el_historik.py`** → `www/el_historik_monthly.json` (incremental after `locked_through`; runs nightly at `03:15:00`)
 - **`tools/update_battery_health.py`** → `www/battery_health.json` (annual + monthly + rolling 12-month raw & marginal regression efficiency, `7.68 → 12.80 kWh` expansion split, per-module throughput, live SMA SOH % log; runs nightly at `03:15:30`)
-- **`tools/battery_planner.py`** → `www/battery_plan.json` (192 × 15-min slots for today + tomorrow; chronological optimizer reading Solcast `solcast_solar/solcast.json`, `data/house_profile.json`, rolling 12m marginal efficiency, live SOH capacity, Modbus backup reserve `40723`, active wear cost, and EV reserved slots; runs every 15 min at `:XX:20` + on input changes; `--learn` updates `house_profile.json` nightly subtracting EV `Wh / 1000`)
+- **`tools/battery_planner.py`** → `www/battery_plan.json` (single unified optimizer with selectable **`24 timer` / `48 timer`** horizon via `input_select.battery_forecast_horizon`; always emits full `solcast_48h` curve; reads Solcast `solcast_solar/solcast.json`, `data/house_profile.json`, rolling 12m marginal efficiency, live SOH capacity, Modbus backup reserve `40723`, active wear cost, `allow_grid_charge`, and EV reserved slots; runs every 15 min at `:XX:20` + on input changes; `--learn` updates `house_profile.json` nightly subtracting EV `Wh / 1000`)
 - **`data/house_profile.json`** — seeded from 2026 Ennox Power CSVs (non-EV weekday/weekend × winter/summer hourly kW curve)
 - **`www/battery-timeline-card.js`** (`?v=3`, registered in `lovelace_resources`) — custom 48h `history-graph`-style timeline card reading `/local/battery_plan.json` (**Sol = gul**, **Grid = grøn**, **Aflade = rød**, **Låst = blå**, **Passiv = lys grå**)
 
@@ -108,7 +108,7 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 - **EV (daily, monthly & yearly):** `elbil_{energi,omkostning}_{i_dag,maned,ar}`
 
 ### Battery Economics, Health & Optimizer Sensors/Helpers
-- **Helpers:** `input_boolean.battery_optimizer_live_control` (persists across restarts), `input_select.battery_wear_cost_mode` (`Forventet levetid` / `Garanti` / `Manuel`, default **`Forventet levetid`**), `input_number.battery_cost_eur` (`9098.87`), `input_number.battery_eur_dkk_rate` (`7.46`), `input_number.battery_warranty_cycles` (`3010`), `input_number.battery_expected_cycles` (`4500`), `input_number.battery_manual_cost_ore` (`46 øre`)
+- **Helpers:** `input_select.battery_forecast_horizon` (`48 timer` / `24 timer`, persists across restarts), `input_select.battery_wear_cost_mode` (`Forventet levetid` / `Garanti` / `Manuel`, default **`Forventet levetid`**), `input_number.battery_cost_eur` (`9098.87`), `input_number.battery_eur_dkk_rate` (`7.46`), `input_number.battery_warranty_cycles` (`3010`), `input_number.battery_expected_cycles` (`4500`), `input_number.battery_manual_cost_ore` (`46 øre`)
 - **Calculated / Live:** `sensor.batteri_pris_dkk`, `sensor.batteri_pris_pr_kwh_garanti` (`176.2 øre/kWh`), `sensor.batteri_pris_pr_kwh_forventet` (`117.8 øre/kWh`), `sensor.batteri_aktiv_slitagepris`, `sensor.batteri_backup_reserve_soc` (Modbus `40723`, fallback `25%`), `sensor.batteri_soh_historik` (`state_class: measurement`), `sensor.batteri_cyklusser_total`, `sensor.batteri_virkningsgrad_arlig`, `sensor.batteri_virkningsgrad_rullende`, `sensor.batteri_forventet_dagsforbrug`
 - **JSON Summary (`command_line`):** `sensor.battery_health_summary` (`1800s`), `sensor.battery_plan_status` (`60s`)
 
@@ -121,8 +121,8 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 ## Dashboard Layout (Danish, 5 Tabs)
 1. **`Hjem` (3-col masonry):**
    - Col 1: Weather (`weather.forecast_hjem`, hourly 48h forecast) + weather `history-graph` + `Sol & Batteri`
-   - Col 2: `Dagens Nøgletal` + `Ladeplan` (shows `dd/mm 00:00–00:00 | 0 min` / `0 t` when disabled; auto-uses 48h optimizer ranges when `Aktiv 48t batteristyring` is on) + `Smart opladning (batteri)`
-   - Col 3 (aligned 48h `vertical-stack`): **`Købs/ Salgspriser`** (`Købspris` / `Salgspris`) → **`Batteri`** (`custom:battery-timeline-card`) → **`Opladning/ Afladning`** (SOC % + Solcast 48t kW)
+   - Col 2: `Dagens Nøgletal` + `Ladeplan` (shows `dd/mm 00:00–00:00 | 0 min` / `0 t` when disabled; reads directly from `sensor.battery_plan_status`) + `Smart opladning (batteri)` (single optimizer controls incl. `Plan-horisont` `48 timer` / `24 timer`)
+   - Col 3 (aligned 48h `vertical-stack`): **`Købs/ Salgspriser`** (`Købspris` / `Salgspris`) → **`Batteri`** (`custom:battery-timeline-card`) → **`Opladning/ Afladning`** (SOC % + Solcast 48t kW + actual SMA PV kW via 5-min statistics)
 2. **`Historie` (2-col sections):** Monthly economy, price history, self-consumption kWh, cumulative economy (2023 → now, from `/local/el_historik_monthly.json`)
 3. **`Batteri` (3-col sections):** Annual balance (with `15/02/25` expansion marker), efficiency over time (monthly raw + rolling 12m raw + rolling 12m marginal), SOH % & measured usable AC kWh, module history markdown, `Batteriøkonomi & slitage` (with `Aktiv Slitagepris` right under `Slitagepris-metode` and conditional `Manuel slitagepris` row)
 4. **`Elbil` (3-col sections):** BMW iX3 vehicle image + `Bilstatus`, `Ladeplan` + `Smart elbilsladning`, `Elbil forbrug & omkostning` + `Dæktryk` + `Sidste tur & klimatisering`
@@ -131,10 +131,10 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 ## Live Automations (`automations.yaml`)
 1. **`Solcast: Controlled API Updates`** — every 3 h in daylight + 10 min before sunset.
 2. **`EV Charger: Smart Charging Before Deadline`** — activates `boost_charging` during cheapest slots before `ev_departure_deadline` (15-min auto-detected); falls back to `optimized_charging` (PV surplus) outside the window.
-3. **`SMA Battery: Grid Charge & EV Discharge Lock` (`sma_battery_ev_arbiter`)** — refreshes every 5 min + immediate `fuse_guard` above `15,500 W`:
-   - Priority 1: Hold battery at `0 W` whenever EV charger `> 500 W` (and lock enabled or battery window active).
-   - Priority 2A/2B (when `battery_optimizer_live_control` is `on`): Hold `0 W` on `hold`, or force-charge on `grid` capped at `min(slider_w, 16000 - (grid_w - bat_chg_w))`.
-   - Priority 2C (when `off`, default): Legacy `battery_grid_charge_window` skipping EV-reserved slots, same `16 kW` fuse cap.
+3. **`SMA Battery: Optimized Plan & EV Discharge Lock` (`sma_battery_ev_arbiter`)** — single rule driven by `battery_planner.py`, refreshes every 5 min + immediate `fuse_guard` above `15,500 W`:
+   - Priority 1: Hold battery at `0 W` whenever EV charger `> 500 W` (and lock enabled or battery planned `grid` charge active).
+   - Priority 2: Hold `0 W` on `hold` (save charge for higher-priced peaks).
+   - Priority 3: Force-charge on `grid` (when `battery_grid_charge_enabled` is `on`), capped at `min(slider_w, 16000 - (grid_w - bat_chg_w))`.
    - Default: Release Modbus control (`40151 = 803`).
 4. **`Batteriplan: Opdater 48t optimeringsplan`** — runs `shell_command.run_battery_planner` every 15 min (`:XX:20`), on startup, and on cost/EV/slider changes.
 5. **`El Historik` & `Batterisundhed` nightly jobs** — `03:15:00` (`update_el_historik.py`), `03:15:30` (`update_battery_health.py --soh ...` + `battery_planner.py --learn`).
@@ -148,5 +148,4 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 
 ## Known Minor Items
 - 3 leftover Recorder unit warnings in `homeassistant.log` for pre-reset monthly statistics (`sensor.elektricitet_total_{forbrugsmaengde_maned,eksportmaengde_maned,eksport_indtaegt_maned}`) — clearable via Settings → Repairs.
-- `input_boolean.battery_optimizer_live_control` defaults to **`off`** until ready to hand over active `hold` (`0 W`) Modbus control.
 - Remember to update `input_datetime.ev_departure_deadline` before each scheduled EV charge.

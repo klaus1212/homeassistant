@@ -152,6 +152,8 @@ def optimize_plan(
     wear_cost_ore: float = 46.0,
     ev_reserved_labels: Optional[Set[str]] = None,
     ev_reserved_ts: Optional[Set[int]] = None,
+    allow_grid_charge: bool = True,
+    horizon_hours: int = 48,
 ) -> Dict[str, Any]:
     """Optimize battery charge/discharge/hold over 15-min slots.
 
@@ -270,11 +272,14 @@ def optimize_plan(
     #   1) p_d - p_g / eta_rt > wear_cost_ore   (strictly profitable after losses + wear)
     #   2) Path SOC from g..d-1 stays <= E_max  (leaves full headroom for solar!)
     #   3) g is not EV-reserved and not above max_charge_kw
-    uncovered_order = sorted(
-        [i for i in range(start_idx, n) if (deficit_ac[i] - bat_dis_ac[i]) > EPS and not ev_lock[i]],
-        key=lambda i: slots_in[i]["price_ore"],
-        reverse=True,
-    )
+    if allow_grid_charge:
+        uncovered_order = sorted(
+            [i for i in range(start_idx, n) if (deficit_ac[i] - bat_dis_ac[i]) > EPS and not ev_lock[i]],
+            key=lambda i: slots_in[i]["price_ore"],
+            reverse=True,
+        )
+    else:
+        uncovered_order = []
 
     for d in uncovered_order:
         need_dis = min(deficit_ac[d] - bat_dis_ac[d], max_dis_slot - bat_dis_slot_used(bat_dis_ac, d))
@@ -462,6 +467,8 @@ def optimize_plan(
         "battery_cap_kwh": battery_cap_kwh,
         "current_soc_pct": round(current_soc_pct, 1),
         "min_soc_pct": round(min_soc_pct, 1),
+        "horizon_hours": int(horizon_hours),
+        "allow_grid_charge": bool(allow_grid_charge),
         "eta_rt": round(eta_rt, 3),
         "wear_cost_ore": round(wear_cost_ore, 1),
         "predicted_today_kwh": round(predicted_today_kwh, 2),
@@ -694,6 +701,13 @@ def main() -> None:
     if not slots:
         raise ValueError("No valid price slots supplied")
 
+    horizon_hours = 24 if int(payload.get("horizon_hours", 48)) <= 24 else 48
+    if horizon_hours == 24:
+        horizon_end_ts = int((_floor_15(now_utc) + dt.timedelta(hours=24)).timestamp())
+        slots = [s for s in slots if s["ts"] < horizon_end_ts] or slots
+
+    allow_grid_charge = bool(payload.get("allow_grid_charge", True))
+
     # Allow live SOH % override from HA directly
     soh_override = payload.get("soh_pct")
     if soh_override is not None and 50.0 <= float(soh_override) <= 105.0:
@@ -712,7 +726,28 @@ def main() -> None:
         eta_rt=float(payload.get("eta_rt", default_eta)),
         wear_cost_ore=float(payload.get("wear_cost_ore", 117.8)),
         ev_reserved_labels=ev_labels,
+        allow_grid_charge=allow_grid_charge,
+        horizon_hours=horizon_hours,
     )
+
+    # Always emit full 48h Solcast PV curve (today 00:00 -> tomorrow 24:00 DK local)
+    # even before tomorrow's electricity prices are published around 13:00.
+    dk_today = _utc_to_dk(now_utc).date()
+    win_start_utc = _dk_local_naive_to_utc(dt.datetime.combine(dk_today, dt.time(0, 0)))
+    win_end_utc = _dk_local_naive_to_utc(dt.datetime.combine(dk_today + dt.timedelta(days=2), dt.time(0, 0)))
+    t_cur = win_start_utc
+    solcast_48h: List[List[float]] = []
+    tom_date = dk_today + dt.timedelta(days=1)
+    sol_tom_kwh = 0.0
+    while t_cur < win_end_utc:
+        ts_k = int(t_cur.timestamp())
+        kw = round(float(solcast_15m.get(ts_k, 0.0)), 3)
+        solcast_48h.append([ts_k, kw])
+        if _utc_to_dk(t_cur).date() == tom_date:
+            sol_tom_kwh += kw * SLOT_HOURS
+        t_cur += dt.timedelta(minutes=15)
+    plan["solcast_48h"] = solcast_48h
+    plan["summary"]["solar_forecast_tomorrow_kwh"] = round(sol_tom_kwh, 2)
 
     out_path = Path(args.output_file)
     out_path.parent.mkdir(parents=True, exist_ok=True)

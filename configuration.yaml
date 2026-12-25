@@ -51,11 +51,14 @@ input_boolean:
   ev_battery_lock_enabled:
     name: "Lås batteri ved elbilsladning"
     icon: mdi:battery-lock
-  battery_optimizer_live_control:
-    name: "Aktiv 48t batteristyring (hold/lad)"
-    icon: mdi:robot
 
 input_select:
+  battery_forecast_horizon:
+    name: "Plan-horisont"
+    options:
+      - "48 timer"
+      - "24 timer"
+    icon: mdi:calendar-range
   battery_wear_cost_mode:
     name: "Slitagepris-metode"
     options:
@@ -88,22 +91,6 @@ input_number:
     initial: 8
     unit_of_measurement: "kW"
     icon: mdi:lightning-bolt
-  battery_solar_house_buffer_kwh:
-    name: "Husets forbrug"
-    min: 0
-    max: 30
-    step: 1
-    initial: 5
-    unit_of_measurement: "kWh"
-    icon: mdi:home-lightning-bolt
-  battery_min_price_spread_ore:
-    name: "Min. prisforskel"
-    min: 0
-    max: 300
-    step: 5
-    initial: 120
-    unit_of_measurement: "øre"
-    icon: mdi:trending-up
   ev_required_kwh:
     name: "Ønsket energi (elbil)"
     min: 1
@@ -182,142 +169,6 @@ input_text:
 
 template:
   - binary_sensor:
-      - name: "Battery Grid Charge Window"
-        unique_id: battery_grid_charge_window
-        state: >
-          {%- set eds = 'sensor.vaerksted_energi_data_service' %}
-          {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
-          {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
-          {%- set raw = raw_today + raw_tomorrow %}
-          {%- if (raw | length) == 0 %}
-            false
-          {%- else %}
-            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
-            {%- set n = now() %}
-            {%- set now_slot = n.replace(minute=(n.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
-            {%- set horizon = now_slot + timedelta(hours=24) %}
-            {%- set ev_reserved = (state_attr('binary_sensor.ev_smart_charge_window', 'planned_hours') or []) if is_state('input_boolean.ev_smart_charging_enabled', 'on') else [] %}
-            {%- set ns = namespace(slots=[], all_prices=[]) %}
-            {%- for entry in raw %}
-              {%- set dt_raw = as_datetime(entry.hour) | as_local %}
-              {%- set dt = dt_raw.replace(minute=(dt_raw.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
-              {%- if dt >= now_slot and dt < horizon %}
-                {%- set lbl = dt.strftime('%d/%m %H:%M') %}
-                {%- set p = entry.price | float(9999) %}
-                {%- set ns.all_prices = ns.all_prices + [p] %}
-                {%- if lbl not in ev_reserved %}
-                  {%- set ns.slots = ns.slots + [{'start': dt.isoformat(), 'label': lbl, 'price': p}] %}
-                {%- endif %}
-              {%- endif %}
-            {%- endfor %}
-            {%- if (ns.slots | length) == 0 or (ns.all_prices | length) == 0 %}
-              false
-            {%- else %}
-              {%- set spread = (ns.all_prices | max) - (ns.all_prices | min) %}
-              {%- set soc = states('sensor.sn_3012375391_battery_soc_total') | float(100) %}
-              {%- set needed_kwh = [0, ((100 - soc) / 100.0) * 12.8] | max %}
-              {%- set solcast_rem = states('sensor.solcast_pv_forecast_forecast_remaining_today') | float(0) %}
-              {%- set solcast_tom = states('sensor.solcast_pv_forecast_forecast_tomorrow') | float(0) %}
-              {%- set solcast_avail = solcast_rem + (solcast_tom if (raw_tomorrow | length) > 0 else 0) %}
-              {%- set buffer_kwh = states('input_number.battery_solar_house_buffer_kwh') | float(5) %}
-              {%- set min_spread = states('input_number.battery_min_price_spread_ore') | float(120) %}
-              {%- set charge_kw = states('input_number.battery_grid_charge_power_w') | float(8) %}
-              {%- set slots_needed = (((needed_kwh / charge_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if charge_kw > 0 else 0 %}
-              {%- if spread > min_spread and needed_kwh > 0.5 and solcast_avail < (needed_kwh + buffer_kwh) and slots_needed > 0 %}
-                {%- set cheapest = (ns.slots | sort(attribute='price'))[:slots_needed] | map(attribute='start') | list %}
-                {{ now_slot.isoformat() in cheapest }}
-              {%- else %}
-                false
-              {%- endif %}
-            {%- endif %}
-          {%- endif %}
-        attributes:
-          planned_hours: >
-            {%- set eds = 'sensor.vaerksted_energi_data_service' %}
-            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
-            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
-            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
-            {%- set n = now() %}
-            {%- set now_slot = n.replace(minute=(n.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
-            {%- set horizon = now_slot + timedelta(hours=24) %}
-            {%- set ev_reserved = (state_attr('binary_sensor.ev_smart_charge_window', 'planned_hours') or []) if is_state('input_boolean.ev_smart_charging_enabled', 'on') else [] %}
-            {%- set ns = namespace(slots=[], all_prices=[]) %}
-            {%- for entry in (raw_today + raw_tomorrow) %}
-              {%- set dt_raw = as_datetime(entry.hour) | as_local %}
-              {%- set dt = dt_raw.replace(minute=(dt_raw.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
-              {%- if dt >= now_slot and dt < horizon %}
-                {%- set lbl = dt.strftime('%d/%m %H:%M') %}
-                {%- set p = entry.price | float(9999) %}
-                {%- set ns.all_prices = ns.all_prices + [p] %}
-                {%- if lbl not in ev_reserved %}
-                  {%- set ns.slots = ns.slots + [{'start': dt.isoformat(), 'label': lbl, 'price': p}] %}
-                {%- endif %}
-              {%- endif %}
-            {%- endfor %}
-            {%- if (ns.slots | length) == 0 or (ns.all_prices | length) == 0 %}
-              {{ [] }}
-            {%- else %}
-              {%- set spread = (ns.all_prices | max) - (ns.all_prices | min) %}
-              {%- set soc = states('sensor.sn_3012375391_battery_soc_total') | float(100) %}
-              {%- set needed_kwh = [0, ((100 - soc) / 100.0) * 12.8] | max %}
-              {%- set solcast_rem = states('sensor.solcast_pv_forecast_forecast_remaining_today') | float(0) %}
-              {%- set solcast_tom = states('sensor.solcast_pv_forecast_forecast_tomorrow') | float(0) %}
-              {%- set solcast_avail = solcast_rem + (solcast_tom if (raw_tomorrow | length) > 0 else 0) %}
-              {%- set buffer_kwh = states('input_number.battery_solar_house_buffer_kwh') | float(5) %}
-              {%- set min_spread = states('input_number.battery_min_price_spread_ore') | float(120) %}
-              {%- set charge_kw = states('input_number.battery_grid_charge_power_w') | float(8) %}
-              {%- set slots_needed = (((needed_kwh / charge_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if charge_kw > 0 else 0 %}
-              {%- if spread > min_spread and needed_kwh > 0.5 and solcast_avail < (needed_kwh + buffer_kwh) and slots_needed > 0 %}
-                {%- set picked = (ns.slots | sort(attribute='price'))[:slots_needed] | sort(attribute='start') %}
-                {{ picked | map(attribute='label') | list }}
-              {%- else %}
-                {{ [] }}
-              {%- endif %}
-            {%- endif %}
-          ev_reserved_count: >
-            {{ ((state_attr('binary_sensor.ev_smart_charge_window', 'planned_hours') or []) | length) if is_state('input_boolean.ev_smart_charging_enabled', 'on') else 0 }}
-          price_spread_ore: >
-            {%- set eds = 'sensor.vaerksted_energi_data_service' %}
-            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
-            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
-            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
-            {%- set n = now() %}
-            {%- set now_slot = n.replace(minute=(n.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
-            {%- set horizon = now_slot + timedelta(hours=24) %}
-            {%- set ns = namespace(prices=[]) %}
-            {%- for entry in (raw_today + raw_tomorrow) %}
-              {%- set dt_raw = as_datetime(entry.hour) | as_local %}
-              {%- set dt = dt_raw.replace(minute=(dt_raw.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
-              {%- if dt >= now_slot and dt < horizon %}
-                {%- set ns.prices = ns.prices + [entry.price | float(0)] %}
-              {%- endif %}
-            {%- endfor %}
-            {{ ((ns.prices | max) - (ns.prices | min)) | round(1) if (ns.prices | length) > 0 else 0 }}
-          slot_minutes: >
-            {%- set eds = 'sensor.vaerksted_energi_data_service' %}
-            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
-            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
-            {{ 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 }}
-          slots_needed: >
-            {%- set eds = 'sensor.vaerksted_energi_data_service' %}
-            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
-            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
-            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
-            {%- set soc = states('sensor.sn_3012375391_battery_soc_total') | float(100) %}
-            {%- set needed_kwh = [0, ((100 - soc) / 100.0) * 12.8] | max %}
-            {%- set charge_kw = states('input_number.battery_grid_charge_power_w') | float(8) %}
-            {{ (((needed_kwh / charge_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if (charge_kw > 0 and needed_kwh > 0.5) else 0 }}
-          hours_needed: >
-            {%- set eds = 'sensor.vaerksted_energi_data_service' %}
-            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
-            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
-            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
-            {%- set soc = states('sensor.sn_3012375391_battery_soc_total') | float(100) %}
-            {%- set needed_kwh = [0, ((100 - soc) / 100.0) * 12.8] | max %}
-            {%- set charge_kw = states('input_number.battery_grid_charge_power_w') | float(8) %}
-            {%- set slots_needed = (((needed_kwh / charge_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if (charge_kw > 0 and needed_kwh > 0.5) else 0 %}
-            {{ ((slots_needed * slot_mins) / 60.0) | round(2) }}
-
       - name: "EV Smart Charge Window"
         unique_id: ev_smart_charge_window
         state: >
@@ -430,67 +281,6 @@ template:
             {{ ((slots_needed * slot_mins) / 60.0) | round(2) }}
 
   - sensor:
-      - name: "Battery Grid Charge Plan"
-        unique_id: battery_grid_charge_plan
-        icon: mdi:battery-clock
-        state: >
-          {%- set hrs = state_attr('binary_sensor.battery_grid_charge_window', 'planned_hours') or [] %}
-          {%- set slot_mins = state_attr('binary_sensor.battery_grid_charge_window', 'slot_minutes') | int(15) %}
-          {%- if (hrs | length) == 0 %}
-            Ingen opladning planlagt
-          {%- else %}
-            {%- set n = now() %}
-            {%- set ns = namespace(ranges=[], cs=none, ce=none) %}
-            {%- for label in hrs %}
-              {%- set d = strptime(label, '%d/%m %H:%M') %}
-              {%- set yr = n.year + (1 if d.month == 1 and n.month == 12 else 0) %}
-              {%- set s = d.replace(year=yr) %}
-              {%- set e = s + timedelta(minutes=slot_mins) %}
-              {%- if ns.ce is not none and s == ns.ce %}
-                {%- set ns.ce = e %}
-              {%- else %}
-                {%- if ns.cs is not none %}
-                  {%- set fmt = ns.cs.strftime('%d/%m %H:%M') ~ '–' ~ (ns.ce.strftime('%H:%M') if ns.cs.date() == ns.ce.date() else ns.ce.strftime('%d/%m %H:%M')) %}
-                  {%- set ns.ranges = ns.ranges + [fmt] %}
-                {%- endif %}
-                {%- set ns.cs = s %}
-                {%- set ns.ce = e %}
-              {%- endif %}
-            {%- endfor %}
-            {%- if ns.cs is not none %}
-              {%- set fmt = ns.cs.strftime('%d/%m %H:%M') ~ '–' ~ (ns.ce.strftime('%H:%M') if ns.cs.date() == ns.ce.date() else ns.ce.strftime('%d/%m %H:%M')) %}
-              {%- set ns.ranges = ns.ranges + [fmt] %}
-            {%- endif %}
-            {{ (ns.ranges | join(', '))[:250] }}
-          {%- endif %}
-        attributes:
-          ranges: >
-            {%- set hrs = state_attr('binary_sensor.battery_grid_charge_window', 'planned_hours') or [] %}
-            {%- set slot_mins = state_attr('binary_sensor.battery_grid_charge_window', 'slot_minutes') | int(15) %}
-            {%- set n = now() %}
-            {%- set ns = namespace(ranges=[], cs=none, ce=none) %}
-            {%- for label in hrs %}
-              {%- set d = strptime(label, '%d/%m %H:%M') %}
-              {%- set yr = n.year + (1 if d.month == 1 and n.month == 12 else 0) %}
-              {%- set s = d.replace(year=yr) %}
-              {%- set e = s + timedelta(minutes=slot_mins) %}
-              {%- if ns.ce is not none and s == ns.ce %}
-                {%- set ns.ce = e %}
-              {%- else %}
-                {%- if ns.cs is not none %}
-                  {%- set fmt = ns.cs.strftime('%d/%m %H:%M') ~ '–' ~ (ns.ce.strftime('%H:%M') if ns.cs.date() == ns.ce.date() else ns.ce.strftime('%d/%m %H:%M')) %}
-                  {%- set ns.ranges = ns.ranges + [fmt] %}
-                {%- endif %}
-                {%- set ns.cs = s %}
-                {%- set ns.ce = e %}
-              {%- endif %}
-            {%- endfor %}
-            {%- if ns.cs is not none %}
-              {%- set fmt = ns.cs.strftime('%d/%m %H:%M') ~ '–' ~ (ns.ce.strftime('%H:%M') if ns.cs.date() == ns.ce.date() else ns.ce.strftime('%d/%m %H:%M')) %}
-              {%- set ns.ranges = ns.ranges + [fmt] %}
-            {%- endif %}
-            {{ ns.ranges }}
-
       - name: "EV Smart Charge Plan"
         unique_id: ev_smart_charge_plan
         icon: mdi:calendar-clock
@@ -1061,6 +851,8 @@ shell_command:
       "soh_pct": states("sensor.sn_3012375391_battery_capacity_total") | float(93),
       "max_charge_kw": states("input_number.battery_grid_charge_power_w") | float(5),
       "wear_cost_ore": states("sensor.batteri_aktiv_slitagepris") | float(117.8),
+      "horizon_hours": 24 if is_state("input_select.battery_forecast_horizon", "24 timer") else 48,
+      "allow_grid_charge": is_state("input_boolean.battery_grid_charge_enabled", "on"),
       "ev_reserved": (state_attr("binary_sensor.ev_smart_charge_window", "planned_hours") or []) if is_state("input_boolean.ev_smart_charging_enabled", "on") else [],
       "prices": ns.p
     } | to_json }}'
