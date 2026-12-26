@@ -104,7 +104,7 @@ input_number:
     min: 1.4
     max: 17
     step: 0.1
-    initial: 11
+    initial: 16
     unit_of_measurement: "kW"
     icon: mdi:speedometer
   ev_target_soc:
@@ -533,6 +533,15 @@ template:
         icon: mdi:chart-bell-curve-cumulative
         state: >
           {{ states('sensor.battery_health_summary') | float(85.8) | round(1) }}
+
+      - name: "Batteri Break-even Forskel"
+        unique_id: battery_breakeven_spread_pct
+        unit_of_measurement: "%"
+        state_class: measurement
+        icon: mdi:scale-balance
+        state: >
+          {%- set eta = states('sensor.batteri_virkningsgrad_rullende') | float(87.0) %}
+          {{ (((100.0 / eta) - 1.0) * 100.0) | round(1) if eta > 0 else 0 }}
 
       - name: "Batteri Forventet Dagsforbrug"
         unique_id: battery_predicted_daily_kwh
