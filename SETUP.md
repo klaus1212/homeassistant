@@ -80,13 +80,15 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 - **`tools/battery_planner.py`** → `www/battery_plan.json` (single unified optimizer with selectable **`24 timer` / `48 timer`** horizon via `input_select.battery_forecast_horizon`; always emits full `solcast_48h` curve; reads Solcast `solcast_solar/solcast.json`, `data/house_profile.json`, rolling 12m marginal efficiency, live SOH capacity, Modbus backup reserve `40723`, active wear cost, `allow_grid_charge`, and EV reserved slots; runs every 15 min at `:XX:20` + on input changes; `--learn` updates `house_profile.json` nightly subtracting EV `Wh / 1000`)
 - **`data/house_profile.json`** — seeded from 2026 Ennox Power CSVs (non-EV weekday/weekend × winter/summer hourly kW curve)
 - **`www/battery-timeline-card.js`** (`?v=3`, registered in `lovelace_resources`) — custom 48h `history-graph`-style timeline card reading `/local/battery_plan.json` (**Sol = gul**, **Grid = grøn**, **Aflade = rød**, **Låst = blå**, **Passiv = lys grå**)
+- **`www/battery-econ-card.js`** (`?v=1`, registered in `lovelace_resources`) — custom `Batteriøkonomi & slitage` card with inline click-to-expand Danish explanations on every icon/field (and conditional `Manuel slitagepris` slider)
+- **`www/help-entities-card.js`** (`?v=1`, registered in `lovelace_resources`) — reusable entities card with inline click-to-expand Danish explanations used across `Hjem` (3 cards) and `Elbil` (5 cards)
 
 ## Active Custom Integrations & Frontend Cards
 - **Energi Data Service** (`v1.6.24`) — DK1 15-min Import/Export prices & N1 tariffs
 - **Solcast PV Forecast** (`v4.7.0`) — local 30-min cache in `solcast_solar/solcast.json`
 - **BMW CarData** (`kvanbiesen/bmw-cardata-ha v5.4.2`) — BMW iX3 50 xDrive (NA5)
 - **Blueprint Studio** (`v3.0.8`)
-- **Frontend:** `apexcharts-card` (`v3.2.0`), `power-flow-card-plus` (`v0.6.2`), `bmw-cardata-vehicle-card.js` (`v5.4.2`), `battery-timeline-card.js` (`?v=3`)
+- **Frontend:** `apexcharts-card` (`v3.2.0`), `power-flow-card-plus` (`v0.6.2`), `bmw-cardata-vehicle-card.js` (`v5.4.2`), `battery-timeline-card.js` (`?v=3`), `battery-econ-card.js` (`?v=1`), `help-entities-card.js` (`?v=1`)
 
 ## Key Helpers & Sensors (`configuration.yaml`)
 ### Price & History Sensors
@@ -109,7 +111,7 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 
 ### Battery Economics, Health & Optimizer Sensors/Helpers
 - **Helpers:** `input_select.battery_forecast_horizon` (`48 timer` / `24 timer`, persists across restarts), `input_select.battery_wear_cost_mode` (`Forventet levetid` / `Garanti` / `Manuel`, default **`Forventet levetid`**), `input_number.battery_cost_eur` (`9098.87`), `input_number.battery_eur_dkk_rate` (`7.46`), `input_number.battery_warranty_cycles` (`3010`), `input_number.battery_expected_cycles` (`4500`), `input_number.battery_manual_cost_ore` (`46 øre`)
-- **Calculated / Live:** `sensor.batteri_pris_dkk`, `sensor.batteri_pris_pr_kwh_garanti` (`176.2 øre/kWh`), `sensor.batteri_pris_pr_kwh_forventet` (`117.8 øre/kWh`), `sensor.batteri_aktiv_slitagepris`, `sensor.batteri_backup_reserve_soc` (Modbus `40723`, fallback `25%`), `sensor.batteri_soh_historik` (`state_class: measurement`), `sensor.batteri_cyklusser_total`, `sensor.batteri_virkningsgrad_arlig`, `sensor.batteri_virkningsgrad_rullende`, `sensor.batteri_forventet_dagsforbrug`
+- **Calculated / Live:** `sensor.batteri_pris_dkk`, `sensor.batteri_pris_pr_kwh_garanti` (`176.2 øre/kWh`), `sensor.batteri_pris_pr_kwh_forventet` (`117.8 øre/kWh`), `sensor.batteri_aktiv_slitagepris`, `sensor.batteri_backup_reserve_soc` (Modbus `40723`, fallback `25%`), `sensor.batteri_soh_historik` (`state_class: measurement`), `sensor.batteri_cyklusser_total`, `sensor.batteri_virkningsgrad_arlig`, `sensor.batteri_virkningsgrad_rullende`, `sensor.batteri_break_even_forskel` (`%`), `sensor.batteri_forventet_dagsforbrug`
 - **JSON Summary (`command_line`):** `sensor.battery_health_summary` (`1800s`), `sensor.battery_plan_status` (`60s`)
 
 ### EV Smart Charging Helpers
@@ -124,7 +126,7 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
    - Col 2: `Dagens Nøgletal` + `Ladeplan` (shows `dd/mm 00:00–00:00 | 0 min` / `0 t` when disabled; reads directly from `sensor.battery_plan_status`) + `Hjemmebatteri` (single optimizer controls incl. `Plan-horisont` `48 timer` / `24 timer`)
    - Col 3 (aligned 48h `vertical-stack`): **`Købs/ Salgspriser`** (`Købspris` / `Salgspris`) → **`Batteri`** (`custom:battery-timeline-card`) → **`Opladning/ Afladning`** (SOC % + Solcast 48t kW + actual SMA PV kW via 5-min statistics, live `Faktisk sol (i dag)` Wh in header)
 2. **`Historie` (2-col sections):** Monthly economy, price history, self-consumption kWh, cumulative economy (2023 → now, from `/local/el_historik_monthly.json`)
-3. **`Batteri` (3-col sections):** Annual balance (with `15/02/25` expansion marker), efficiency over time (monthly raw + rolling 12m raw + rolling 12m marginal), SOH % & measured usable AC kWh, module history markdown, `Batteriøkonomi & slitage` (with `Aktiv Slitagepris` right under `Slitagepris-metode` and conditional `Manuel slitagepris` row)
+3. **`Batteri` (3-col sections):** Annual balance (with `15/02/25` expansion marker), efficiency over time (monthly raw + rolling 12m raw + rolling 12m marginal), SOH % & measured usable AC kWh, module history markdown, `custom:battery-econ-card` (`Batteriøkonomi & slitage` with click-to-expand inline explanations on every field)
 4. **`Elbil` (3-col sections):** BMW iX3 vehicle image + `Bilstatus`, `Ladeplan` + `Smart elbilsladning`, `Elbil forbrug & omkostning` + `Dæktryk` + `Sidste tur & klimatisering`
 5. **`Sensorer`:** Raw SMA, Solcast & Energi Data Service diagnostic sensors
 
