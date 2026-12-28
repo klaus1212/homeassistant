@@ -16,6 +16,7 @@ from pathlib import Path
 CONFIG_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = CONFIG_DIR / "home-assistant_v2.db"
 JSON_PATH = CONFIG_DIR / "www" / "el_historik_monthly.json"
+DAILY_JSON_PATH = CONFIG_DIR / "www" / "el_historik_daily.json"
 
 
 def _last_sunday(year: int, month: int) -> dt.date:
@@ -199,6 +200,72 @@ def main() -> None:
     tmp.write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8")
     tmp.replace(JSON_PATH)
     print(f"Updated {JSON_PATH}: {len(all_months)} months, {JSON_PATH.stat().st_size} bytes")
+
+    # Incrementally update el_historik_daily.json for months > locked_through
+    if DAILY_JSON_PATH.exists():
+        daily_data = json.loads(DAILY_JSON_PATH.read_text(encoding="utf-8"))
+        daily_months = daily_data.get("months") or {}
+    else:
+        daily_months = {}
+
+    daily_sensors = {
+        "imp": "sensor.elektricitet_total_import_omkostning",
+        "exp": "sensor.elektricitet_total_eksport_indtaegt",
+        "self": "sensor.elektricitet_total_egenforbrug_besparelse",
+    }
+    daily_totals = {}
+    db2 = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10)
+    db2.row_factory = sqlite3.Row
+    try:
+        meta2 = {
+            r["statistic_id"]: r["id"]
+            for r in db2.execute("SELECT id, statistic_id FROM statistics_meta")
+        }
+        for key, stat_id in daily_sensors.items():
+            mid = meta2.get(stat_id)
+            if mid is None:
+                continue
+            prev_row = db2.execute(
+                "SELECT sum FROM statistics WHERE metadata_id = ? AND start_ts < ? ORDER BY start_ts DESC LIMIT 1",
+                (mid, since_ts),
+            ).fetchone()
+            prev_sum = float(prev_row["sum"]) if prev_row and prev_row["sum"] is not None else 0.0
+            rows = db2.execute(
+                "SELECT start_ts, sum FROM statistics WHERE metadata_id = ? AND start_ts >= ? ORDER BY start_ts ASC",
+                (mid, since_ts),
+            ).fetchall()
+            for r in rows:
+                if r["sum"] is None:
+                    continue
+                val = float(r["sum"])
+                delta = val - prev_sum
+                prev_sum = val
+                if delta >= 0:
+                    utc_dt = dt.datetime.fromtimestamp(r["start_ts"], tz=dt.timezone.utc)
+                    local_dt = utc_dt + dt.timedelta(hours=_dk_offset_hours(utc_dt))
+                    ymd = local_dt.strftime("%Y-%m-%d")
+                    b = daily_totals.setdefault(ymd, {"imp": 0.0, "exp": 0.0, "self": 0.0})
+                    b[key] += delta
+    finally:
+        db2.close()
+
+    by_ym = {}
+    for ymd in sorted(daily_totals.keys()):
+        ym = ymd[:7]
+        day = int(ymd[8:10])
+        v = daily_totals[ymd]
+        by_ym.setdefault(ym, []).append([day, round(v["imp"], 2), round(v["exp"], 2), round(v["self"], 2)])
+    for ym, arr in by_ym.items():
+        daily_months[ym] = arr
+
+    daily_out = {
+        "updated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "months": daily_months,
+    }
+    dtmp = DAILY_JSON_PATH.with_suffix(".json.tmp")
+    dtmp.write_text(json.dumps(daily_out, separators=(",", ":")), encoding="utf-8")
+    dtmp.replace(DAILY_JSON_PATH)
+    print(f"Updated {DAILY_JSON_PATH}: {len(daily_months)} months, {DAILY_JSON_PATH.stat().st_size} bytes")
 
 
 if __name__ == "__main__":
