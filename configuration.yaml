@@ -60,12 +60,11 @@ input_select:
       - "24 timer"
     icon: mdi:calendar-range
   battery_wear_cost_mode:
-    name: "Slitagepris-metode"
+    name: "Afskrivningsmetode"
     options:
       - "Forventet levetid"
       - "Garanti"
       - "Manuel"
-    initial: "Forventet levetid"
     icon: mdi:calculator-variant
   ev_charging_mode:
     name: "Driftstilstand (elbil)"
@@ -88,7 +87,6 @@ input_number:
     min: 1
     max: 10
     step: 0.5
-    initial: 8
     unit_of_measurement: "kW"
     icon: mdi:lightning-bolt
   ev_required_kwh:
@@ -96,7 +94,6 @@ input_number:
     min: 1
     max: 100
     step: 1
-    initial: 25
     unit_of_measurement: "kWh"
     icon: mdi:car-electric
   ev_charge_power_kw:
@@ -104,7 +101,6 @@ input_number:
     min: 1.4
     max: 17
     step: 0.1
-    initial: 16
     unit_of_measurement: "kW"
     icon: mdi:speedometer
   ev_target_soc:
@@ -112,7 +108,6 @@ input_number:
     min: 10
     max: 100
     step: 1
-    initial: 80
     unit_of_measurement: "%"
     mode: slider
     icon: mdi:battery-charging-80
@@ -121,7 +116,6 @@ input_number:
     min: 0
     max: 50000
     step: 0.01
-    initial: 9098.87
     unit_of_measurement: "EUR"
     mode: box
     icon: mdi:currency-eur
@@ -130,7 +124,6 @@ input_number:
     min: 5
     max: 10
     step: 0.01
-    initial: 7.46
     mode: box
     icon: mdi:swap-horizontal
   battery_warranty_cycles:
@@ -138,7 +131,6 @@ input_number:
     min: 500
     max: 10000
     step: 10
-    initial: 3010
     mode: box
     icon: mdi:shield-check
   battery_expected_cycles:
@@ -146,7 +138,6 @@ input_number:
     min: 500
     max: 15000
     step: 50
-    initial: 4500
     mode: box
     icon: mdi:battery-heart-variant
   battery_manual_cost_ore:
@@ -154,7 +145,6 @@ input_number:
     min: 0
     max: 300
     step: 1
-    initial: 46
     unit_of_measurement: "øre"
     mode: slider
     icon: mdi:tune
@@ -162,7 +152,6 @@ input_number:
 input_text:
   ev_target_soc_input:
     name: "Indtast mål-opladning (%)"
-    initial: "80"
     max: 4
     pattern: "^[0-9]{1,3}%?$"
     icon: mdi:form-textbox
