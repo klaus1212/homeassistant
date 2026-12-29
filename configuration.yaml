@@ -1,6 +1,12 @@
 # Loads default set of integrations. Do not remove.
 default_config:
 
+# Keep raw state history leaner on DS218play (1 GB RAM / HDD);
+# long-term statistics (`statistics` table) are unaffected.
+recorder:
+  purge_keep_days: 7
+  commit_interval: 30
+
 # Load frontend themes from the themes folder
 frontend:
   themes: !include_dir_merge_named themes
@@ -49,7 +55,7 @@ input_boolean:
     name: "Smart elbilsladning"
     icon: mdi:ev-station
   ev_battery_lock_enabled:
-    name: "Lås batteri ved elbilsladning"
+    name: "Lås hjemmebatteri ved elbilsladning"
     icon: mdi:battery-lock
 
 input_select:
@@ -268,6 +274,46 @@ template:
             {%- set req_kwh = ([0, ((target_soc - cur_soc) / 100.0) * cap_kwh] | max) if cur_soc is not none else 0 %}
             {%- set slots_needed = (((req_kwh / power_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if (power_kw > 0 and req_kwh > 0) else 0 %}
             {{ ((slots_needed * slot_mins) / 60.0) | round(2) }}
+
+      - name: "EV Sky Timeout"
+        unique_id: ev_cloud_timeout
+        delay_on: "00:10:00"
+        icon: mdi:weather-cloudy-alert
+        state: >
+          {{ (states('sensor.sn_3012375391_pv_power') | float(0)) < 1000 }}
+
+      - name: "Batteri sky-dækning"
+        unique_id: battery_cloud_cover_active
+        icon: mdi:weather-partly-cloudy
+        state: >
+          {{ is_state('input_select.ev_charging_mode', 'Charging with PV surplus')
+             and (states('sensor.solproduktion_15m_snit') | float(0)) >= 1400
+             and is_state('binary_sensor.ev_sky_timeout', 'off') }}
+        attributes:
+          pv_15m_w: "{{ states('sensor.solproduktion_15m_snit') | float(0) | round(0) | int }}"
+          pv_now_w: "{{ states('sensor.sn_3012375391_pv_power') | float(0) | round(0) | int }}"
+          cloud_timeout: "{{ states('binary_sensor.ev_sky_timeout') }}"
+
+      - name: "Batteri spidslast-overskud"
+        unique_id: battery_peak_surplus_active
+        icon: mdi:battery-check
+        state: >
+          {%- set sm = state_attr('sensor.battery_plan_status', 'summary') or {} %}
+          {{ (sm.get('free_ev_kwh', 0) | float(0)) > 0.05 }}
+        attributes:
+          free_ev_kwh: >
+            {%- set sm = state_attr('sensor.battery_plan_status', 'summary') or {} %}
+            {{ sm.get('free_ev_kwh', 0) | float(0) | round(2) }}
+          avg_dis_ore: >
+            {%- set sm = state_attr('sensor.battery_plan_status', 'summary') or {} %}
+            {{ sm.get('avg_dis_ore', 0) | float(0) | round(1) }}
+
+      - name: "Batteri elbilsdækning"
+        unique_id: battery_ev_cover_allowed
+        icon: mdi:battery-arrow-up-outline
+        state: >
+          {{ is_state('binary_sensor.batteri_sky_daekning', 'on')
+             and is_state('binary_sensor.batteri_spidslast_overskud', 'on') }}
 
   - sensor:
       - name: "EV Smart Charge Plan"
@@ -683,7 +729,10 @@ template:
               {{ prev_e if prev_e is not none else '' }}
             {%- endif %}
 
-      # EV charger total cost (IMPORTANT: charging_station_meter_reading is in Wh -> divide by 1000!)
+      # EV charger total GRID cost & solar split (charging_station_meter_reading is in Wh -> ÷ 1000!)
+      # House-first rule using cumulative kWh deltas (immune to clouds/spikes):
+      #   ev_grid_kwh = min(delta_ev_kwh, delta_grid_kwh)
+      #   ev_sol_kwh  = max(0, delta_ev_kwh - ev_grid_kwh)
       - name: "Elbil Total Omkostning"
         unique_id: ev_charger_total_cost_dkk
         unit_of_measurement: "DKK"
@@ -694,11 +743,14 @@ template:
           {%- set ok_ev = has_value('sensor.smaev_3023614148_charging_station_meter_reading') %}
           {%- set cur_wh = states('sensor.smaev_3023614148_charging_station_meter_reading') | float(0) %}
           {%- set prev_wh = this.attributes.get('last_meter_wh') | float(none) %}
-          {%- if prev_wh is none %}
-            0
-          {%- elif ok_ev and ok_import_price %}
-            {%- set delta_kwh = [0, (cur_wh - prev_wh) / 1000.0] | max %}
-            {{ ((this.state | float(0)) + delta_kwh * import_dkk) | round(4) }}
+          {%- set prev_g = this.attributes.get('last_grid_kwh') | float(none) %}
+          {%- if prev_wh is none or prev_g is none %}
+            {{ this.state | float(0) }}
+          {%- elif ok_ev and ok_import and ok_import_price %}
+            {%- set d_ev = [0, (cur_wh - prev_wh) / 1000.0] | max %}
+            {%- set d_grid = [0, cur_import - prev_g] | max %}
+            {%- set ev_grid = [d_ev, d_grid] | min %}
+            {{ ((this.state | float(0)) + ev_grid * import_dkk) | round(4) }}
           {%- else %}
             {{ this.state | float(0) }}
           {%- endif %}
@@ -707,10 +759,136 @@ template:
             {%- set ok_ev = has_value('sensor.smaev_3023614148_charging_station_meter_reading') %}
             {%- set cur_wh = states('sensor.smaev_3023614148_charging_station_meter_reading') | float(0) %}
             {%- set prev_wh = this.attributes.get('last_meter_wh') | float(none) %}
-            {%- if ok_ev and (prev_wh is none or ok_import_price) %}
+            {%- if ok_ev and (prev_wh is none or (ok_import and ok_import_price)) %}
               {{ cur_wh }}
             {%- else %}
               {{ prev_wh if prev_wh is not none else '' }}
+            {%- endif %}
+          last_grid_kwh: >
+            {%- set prev_g = this.attributes.get('last_grid_kwh') | float(none) %}
+            {%- if ok_import and (prev_g is none or (has_value('sensor.smaev_3023614148_charging_station_meter_reading') and ok_import_price)) %}
+              {{ cur_import }}
+            {%- else %}
+              {{ prev_g if prev_g is not none else '' }}
+            {%- endif %}
+
+      - name: "Elbil Total Energi Grid"
+        unique_id: ev_charger_total_energy_grid_kwh
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state_class: total_increasing
+        icon: mdi:transmission-tower-import
+        state: >
+          {%- set ok_ev = has_value('sensor.smaev_3023614148_charging_station_meter_reading') %}
+          {%- set cur_wh = states('sensor.smaev_3023614148_charging_station_meter_reading') | float(0) %}
+          {%- set prev_wh = this.attributes.get('last_meter_wh') | float(none) %}
+          {%- set prev_g = this.attributes.get('last_grid_kwh') | float(none) %}
+          {%- if prev_wh is none or prev_g is none %}
+            {{ this.state | float(0) }}
+          {%- elif ok_ev and ok_import %}
+            {%- set d_ev = [0, (cur_wh - prev_wh) / 1000.0] | max %}
+            {%- set d_grid = [0, cur_import - prev_g] | max %}
+            {%- set ev_grid = [d_ev, d_grid] | min %}
+            {{ ((this.state | float(0)) + ev_grid) | round(4) }}
+          {%- else %}
+            {{ this.state | float(0) }}
+          {%- endif %}
+        attributes:
+          last_meter_wh: >
+            {%- set ok_ev = has_value('sensor.smaev_3023614148_charging_station_meter_reading') %}
+            {%- set cur_wh = states('sensor.smaev_3023614148_charging_station_meter_reading') | float(0) %}
+            {%- set prev_wh = this.attributes.get('last_meter_wh') | float(none) %}
+            {%- if ok_ev and (prev_wh is none or ok_import) %}
+              {{ cur_wh }}
+            {%- else %}
+              {{ prev_wh if prev_wh is not none else '' }}
+            {%- endif %}
+          last_grid_kwh: >
+            {%- set prev_g = this.attributes.get('last_grid_kwh') | float(none) %}
+            {%- if ok_import and (prev_g is none or has_value('sensor.smaev_3023614148_charging_station_meter_reading')) %}
+              {{ cur_import }}
+            {%- else %}
+              {{ prev_g if prev_g is not none else '' }}
+            {%- endif %}
+
+      - name: "Elbil Total Energi Sol"
+        unique_id: ev_charger_total_energy_solar_kwh
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state_class: total_increasing
+        icon: mdi:solar-power-variant
+        state: >
+          {%- set ok_ev = has_value('sensor.smaev_3023614148_charging_station_meter_reading') %}
+          {%- set cur_wh = states('sensor.smaev_3023614148_charging_station_meter_reading') | float(0) %}
+          {%- set prev_wh = this.attributes.get('last_meter_wh') | float(none) %}
+          {%- set prev_g = this.attributes.get('last_grid_kwh') | float(none) %}
+          {%- if prev_wh is none or prev_g is none %}
+            {{ this.state | float(0) }}
+          {%- elif ok_ev and ok_import %}
+            {%- set d_ev = [0, (cur_wh - prev_wh) / 1000.0] | max %}
+            {%- set d_grid = [0, cur_import - prev_g] | max %}
+            {%- set ev_grid = [d_ev, d_grid] | min %}
+            {%- set ev_sol = [0, d_ev - ev_grid] | max %}
+            {{ ((this.state | float(0)) + ev_sol) | round(4) }}
+          {%- else %}
+            {{ this.state | float(0) }}
+          {%- endif %}
+        attributes:
+          last_meter_wh: >
+            {%- set ok_ev = has_value('sensor.smaev_3023614148_charging_station_meter_reading') %}
+            {%- set cur_wh = states('sensor.smaev_3023614148_charging_station_meter_reading') | float(0) %}
+            {%- set prev_wh = this.attributes.get('last_meter_wh') | float(none) %}
+            {%- if ok_ev and (prev_wh is none or ok_import) %}
+              {{ cur_wh }}
+            {%- else %}
+              {{ prev_wh if prev_wh is not none else '' }}
+            {%- endif %}
+          last_grid_kwh: >
+            {%- set prev_g = this.attributes.get('last_grid_kwh') | float(none) %}
+            {%- if ok_import and (prev_g is none or has_value('sensor.smaev_3023614148_charging_station_meter_reading')) %}
+              {{ cur_import }}
+            {%- else %}
+              {{ prev_g if prev_g is not none else '' }}
+            {%- endif %}
+
+      - name: "Elbil Total Sol Værdi"
+        unique_id: ev_charger_total_solar_value_dkk
+        unit_of_measurement: "DKK"
+        device_class: monetary
+        state_class: total
+        icon: mdi:piggy-bank
+        state: >
+          {%- set ok_ev = has_value('sensor.smaev_3023614148_charging_station_meter_reading') %}
+          {%- set cur_wh = states('sensor.smaev_3023614148_charging_station_meter_reading') | float(0) %}
+          {%- set prev_wh = this.attributes.get('last_meter_wh') | float(none) %}
+          {%- set prev_g = this.attributes.get('last_grid_kwh') | float(none) %}
+          {%- if prev_wh is none or prev_g is none %}
+            {{ this.state | float(0) }}
+          {%- elif ok_ev and ok_import and ok_import_price %}
+            {%- set d_ev = [0, (cur_wh - prev_wh) / 1000.0] | max %}
+            {%- set d_grid = [0, cur_import - prev_g] | max %}
+            {%- set ev_grid = [d_ev, d_grid] | min %}
+            {%- set ev_sol = [0, d_ev - ev_grid] | max %}
+            {{ ((this.state | float(0)) + ev_sol * import_dkk) | round(4) }}
+          {%- else %}
+            {{ this.state | float(0) }}
+          {%- endif %}
+        attributes:
+          last_meter_wh: >
+            {%- set ok_ev = has_value('sensor.smaev_3023614148_charging_station_meter_reading') %}
+            {%- set cur_wh = states('sensor.smaev_3023614148_charging_station_meter_reading') | float(0) %}
+            {%- set prev_wh = this.attributes.get('last_meter_wh') | float(none) %}
+            {%- if ok_ev and (prev_wh is none or (ok_import and ok_import_price)) %}
+              {{ cur_wh }}
+            {%- else %}
+              {{ prev_wh if prev_wh is not none else '' }}
+            {%- endif %}
+          last_grid_kwh: >
+            {%- set prev_g = this.attributes.get('last_grid_kwh') | float(none) %}
+            {%- if ok_import and (prev_g is none or (has_value('sensor.smaev_3023614148_charging_station_meter_reading') and ok_import_price)) %}
+              {{ cur_import }}
+            {%- else %}
+              {{ prev_g if prev_g is not none else '' }}
             {%- endif %}
 
 utility_meter:
@@ -803,6 +981,61 @@ utility_meter:
     source: sensor.elbil_total_omkostning
     cycle: yearly
     name: "Elbil Omkostning År"
+
+  elbil_energi_grid_dag:
+    source: sensor.elbil_total_energi_grid
+    cycle: daily
+    name: "Elbil Energi Grid i dag"
+
+  elbil_energi_grid_maaned:
+    source: sensor.elbil_total_energi_grid
+    cycle: monthly
+    name: "Elbil Energi Grid Måned"
+
+  elbil_energi_grid_aar:
+    source: sensor.elbil_total_energi_grid
+    cycle: yearly
+    name: "Elbil Energi Grid År"
+
+  elbil_energi_sol_dag:
+    source: sensor.elbil_total_energi_sol
+    cycle: daily
+    name: "Elbil Energi Sol i dag"
+
+  elbil_energi_sol_maaned:
+    source: sensor.elbil_total_energi_sol
+    cycle: monthly
+    name: "Elbil Energi Sol Måned"
+
+  elbil_energi_sol_aar:
+    source: sensor.elbil_total_energi_sol
+    cycle: yearly
+    name: "Elbil Energi Sol År"
+
+  elbil_sol_vaerdi_dag:
+    source: sensor.elbil_total_sol_vaerdi
+    cycle: daily
+    name: "Elbil Sol Værdi i dag"
+
+  elbil_sol_vaerdi_maaned:
+    source: sensor.elbil_total_sol_vaerdi
+    cycle: monthly
+    name: "Elbil Sol Værdi Måned"
+
+  elbil_sol_vaerdi_aar:
+    source: sensor.elbil_total_sol_vaerdi
+    cycle: yearly
+    name: "Elbil Sol Værdi År"
+
+sensor:
+  - platform: statistics
+    name: "Solproduktion 15m snit"
+    unique_id: pv_power_15m_mean
+    entity_id: sensor.sn_3012375391_pv_power
+    state_characteristic: mean
+    max_age:
+      minutes: 15
+    sampling_size: 60
 
 command_line:
   - sensor:

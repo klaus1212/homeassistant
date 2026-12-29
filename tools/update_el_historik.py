@@ -212,6 +212,8 @@ def main() -> None:
         "imp": "sensor.elektricitet_total_import_omkostning",
         "exp": "sensor.elektricitet_total_eksport_indtaegt",
         "self": "sensor.elektricitet_total_egenforbrug_besparelse",
+        "ev": "sensor.elbil_total_omkostning",
+        "ev_sol": "sensor.elbil_total_sol_vaerdi",
     }
     daily_totals = {}
     db2 = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10)
@@ -244,7 +246,7 @@ def main() -> None:
                     utc_dt = dt.datetime.fromtimestamp(r["start_ts"], tz=dt.timezone.utc)
                     local_dt = utc_dt + dt.timedelta(hours=_dk_offset_hours(utc_dt))
                     ymd = local_dt.strftime("%Y-%m-%d")
-                    b = daily_totals.setdefault(ymd, {"imp": 0.0, "exp": 0.0, "self": 0.0})
+                    b = daily_totals.setdefault(ymd, {"imp": 0.0, "exp": 0.0, "self": 0.0, "ev": 0.0, "ev_sol": 0.0})
                     b[key] += delta
     finally:
         db2.close()
@@ -254,7 +256,17 @@ def main() -> None:
         ym = ymd[:7]
         day = int(ymd[8:10])
         v = daily_totals[ymd]
-        by_ym.setdefault(ym, []).append([day, round(v["imp"], 2), round(v["exp"], 2), round(v["self"], 2)])
+        ev_val = round(v["ev"], 2)
+        ev_sol_val = round(v["ev_sol"], 2)
+        prev_arr = daily_months.get(ym) or []
+        prev_row = next((row for row in prev_arr if int(row[0]) == day), None)
+        # Preserve backfilled Nov/Dec 1-29 EV grid/solar values from before grid-only split started
+        if ymd < "2026-12-30" and prev_row is not None:
+            if len(prev_row) >= 5:
+                ev_val = float(prev_row[4])
+            if len(prev_row) >= 6:
+                ev_sol_val = float(prev_row[5])
+        by_ym.setdefault(ym, []).append([day, round(v["imp"], 2), round(v["exp"], 2), round(v["self"], 2), ev_val, ev_sol_val])
     for ym, arr in by_ym.items():
         daily_months[ym] = arr
 

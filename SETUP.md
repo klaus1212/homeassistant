@@ -8,6 +8,8 @@ Encryptionkey: !secret ha_encryption_key
 - **IP:** !secret syn_ds218play_ip:8123
 - **SSH:** `ssh -p 49153 ehman@!secret syn_ds218play_ip` (or `ssh ehman@ds218play` on LAN)
 - **Control (sudoers `/etc/sudoers.d/ha-control`):** `ehman` has `NOPASSWD` for `/usr/syno/bin/synopkg {stop,start,restart} homeassistant` *(Note: Windows `id_ed25519` key is installed in `~/.ssh/authorized_keys`, though Synology DSM's `sshd` currently rejects non-interactive remote commands with `Permission denied, please try again.`)*
+- **Recorder Tuning (`configuration.yaml`):** `purge_keep_days: 7`, `commit_interval: 30` (reduces HDD I/O & RAM pressure on DS218play; long-term `statistics` table unaffected)
+- **Hyper Backup Task Scheduler:** `Stop_Home_Assistant_For_Backup` (`10:25`) → USB backup (`10:30`) → `Start_Home_Assistant_After_Backup` (`10:34`) waits on `^(img_backup|img_worker|synobackup)$` + `sleep 60` before starting HA
 
 ## Inverter, Battery, EV & EV Charger
 - **Latitude, Longitude:** 54.91838390036865, 9.886179598483615
@@ -68,27 +70,28 @@ Encryptionkey: !secret ha_encryption_key
 - **Automations / Scripts:** `H:\config\automations.yaml`, `H:\config\scripts.yaml`
 - **Log:** `/volume1/@appdata/homeassistant/homeassistant.log` (`H:\homeassistant.log`)
 - **Backups:** `/volume1/@appdata/homeassistant/config/backups/` (`H:\config\backups\`)
-- **Database:** `H:\config\home-assistant_v2.db` (backfilled `2023-04-13 → 2026-12-22` with 194,286 hourly rows from Eloverblik + EDS + Ennox; backup `home-assistant_v2.db.bak-20261222`)
+- **Database:** `H:\config\home-assistant_v2.db` (backfilled `2023-04-13 → 2026-12-22` from Eloverblik + EDS + Ennox; Dec 1–22 `egenforbrug` & `egenforbrug_besparelse` backfilled from Ennox 15-min CSVs: `+118.35 kWh` / `+411.52 kr.`; Nov+Dec 2026 EV `grid/sol` split seeded in `core.restore_state` and `el_historik_daily.json`)
 - **Dashboard:** `H:\config\.storage\lovelace.lovelace` + `lovelace_resources` *(only edit while HA is stopped; always back up first)*
 - **Git Repo:** https://github.com/klaus1212/homeassistant.git (`H:\config\`)
 - **Shared Folder:** `\\ds218play\homeassistant` (mapped as `H:\`)
 
 ## DS218play-Friendly Tools & Data Files (Pure Python 3.8 Stdlib)
 To avoid freezing the DS218play on multi-year SQLite queries, all history, battery health, and 48h planning charts read compact JSON files in `H:\config\www\` (`/local/...`):
-- **`tools/update_el_historik.py`** → `www/el_historik_monthly.json` (incremental after `locked_through`; runs nightly at `03:15:00`)
+- **`tools/update_el_historik.py`** → `www/el_historik_monthly.json` + **`www/el_historik_daily.json`** (compact `[day, imp, exp, self, ev_grid, ev_sol]` arrays for all 45 months; preserves backfilled Nov/Dec 1–29 EV values; runs nightly at `03:15:00`)
 - **`tools/update_battery_health.py`** → `www/battery_health.json` (annual + monthly + rolling 12-month raw & marginal regression efficiency, `7.68 → 12.80 kWh` expansion split, per-module throughput, live SMA SOH % log; runs nightly at `03:15:30`)
-- **`tools/battery_planner.py`** → `www/battery_plan.json` (single unified optimizer with selectable **`24 timer` / `48 timer`** horizon via `input_select.battery_forecast_horizon`; always emits full `solcast_48h` curve; reads Solcast `solcast_solar/solcast.json`, `data/house_profile.json`, rolling 12m marginal efficiency, live SOH capacity, Modbus backup reserve `40723`, active wear cost, `allow_grid_charge`, and EV reserved slots; runs every 15 min at `:XX:20` + on input changes; `--learn` updates `house_profile.json` nightly subtracting EV `Wh / 1000`)
+- **`tools/battery_planner.py`** → `www/battery_plan.json` (single unified optimizer with selectable **`24 timer` / `48 timer`** horizon via `input_select.battery_forecast_horizon`; always emits full `solcast_48h` curve; exports **`avg_dis_ore`** and **`free_ev_kwh`** in `summary` for smart EV battery cover; reads Solcast `solcast_solar/solcast.json`, `data/house_profile.json`, rolling 12m marginal efficiency, live SOH capacity, Modbus backup reserve `40723`, active wear cost, `allow_grid_charge`, and EV reserved slots; runs every 15 min at `:XX:20` + on input changes; `--learn` updates `house_profile.json` nightly subtracting EV `Wh / 1000`)
 - **`data/house_profile.json`** — seeded from 2026 Ennox Power CSVs (non-EV weekday/weekend × winter/summer hourly kW curve)
 - **`www/battery-timeline-card.js`** (`?v=3`, registered in `lovelace_resources`) — custom 48h `history-graph`-style timeline card reading `/local/battery_plan.json` (**Sol = gul**, **Grid = grøn**, **Aflade = rød**, **Låst = blå**, **Passiv = lys grå**)
 - **`www/battery-econ-card.js`** (`?v=1`, registered in `lovelace_resources`) — custom `Batteriøkonomi & slitage` card with inline click-to-expand Danish explanations on every icon/field (and conditional `Manuel slitagepris` slider)
-- **`www/help-entities-card.js`** (`?v=1`, registered in `lovelace_resources`) — reusable entities card with inline click-to-expand Danish explanations used across `Hjem` (3 cards) and `Elbil` (5 cards)
+- **`www/help-entities-card.js`** (`?v=4`, registered in `lovelace_resources`) — reusable entities card with native `<ha-state-icon>`, reactive re-render, `max-width: 240px` dropdowns (prevents clipping of `"Charging with PV surplus"`), inline click-to-expand Danish explanations, and `type: ev_battery_status` pill/chip indicator (`● Låst` / `● Tilladt` / `● Manuelt fri` + `Skydækning` & `Spidslast-overskud`)
+- **`www/daily-econ-card.js`** (`?v=4`, registered in `lovelace_resources`) — full-width SVG daily economy chart with month selector dropdown (default = current month), MTD accumulating legends (incl. `Elbil omkostning: Xkr(grid)/ Ykr(sol)`), live today overlay from `sensor.dagens_*` / `sensor.elbil_*_i_dag`, click-to-toggle series, round Y-axis steps, and day tooltips
 
 ## Active Custom Integrations & Frontend Cards
 - **Energi Data Service** (`v1.6.24`) — DK1 15-min Import/Export prices & N1 tariffs
-- **Solcast PV Forecast** (`v4.7.0`) — local 30-min cache in `solcast_solar/solcast.json`
+- **Solcast PV Forecast** (`v4.7.0`) — local 30-min cache in `solcast_solar/solcast.json`; site `d64d-3841-9f57-7849` (`12 kW` DC / `8 kW` AC / `25°` tilt / **`Azimuth: 180` (South)** — fixed from `0` = North on `2026-12-28`, restoring accurate winter forecasts)
 - **BMW CarData** (`kvanbiesen/bmw-cardata-ha v5.4.2`) — BMW iX3 50 xDrive (NA5)
 - **Blueprint Studio** (`v3.0.8`)
-- **Frontend:** `apexcharts-card` (`v3.2.0`), `power-flow-card-plus` (`v0.6.2`), `bmw-cardata-vehicle-card.js` (`v5.4.2`), `battery-timeline-card.js` (`?v=3`), `battery-econ-card.js` (`?v=1`), `help-entities-card.js` (`?v=1`)
+- **Frontend:** `apexcharts-card` (`v3.2.0`), `power-flow-card-plus` (`v0.6.2`), `bmw-cardata-vehicle-card.js` (`v5.4.2`), `battery-timeline-card.js` (`?v=3`), `battery-econ-card.js` (`?v=1`), `help-entities-card.js` (`?v=4`), `daily-econ-card.js` (`?v=4`)
 
 ## Key Helpers & Sensors (`configuration.yaml`)
 ### Price & History Sensors
@@ -102,12 +105,15 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 - `sensor.elektricitet_total_eksport_indtaegt` (`DKK`, `state_class: total`)
 - `sensor.elektricitet_total_egenforbrug` (`kWh`, `total_increasing`)
 - `sensor.elektricitet_total_egenforbrug_besparelse` (`DKK`, `state_class: total`)
-- `sensor.elbil_total_omkostning` (`DKK`, `state_class: total`, `(delta Wh / 1000) × import_dkk`)
+- `sensor.elbil_total_omkostning` (`DKK`, `state_class: total`, **GRID-only** since `2026-12-29`: `min(delta_ev_kwh, delta_grid_kwh) × import_dkk`)
 - `sensor.elbil_total_energi` (`kWh`, `total_increasing`, `Wh / 1000`)
+- `sensor.elbil_total_energi_grid` (`kWh`, `total_increasing`, house-first `min(delta_ev_kwh, delta_grid_kwh)`)
+- `sensor.elbil_total_energi_sol` (`kWh`, `total_increasing`, `max(0, delta_ev_kwh - ev_grid_kwh)`)
+- `sensor.elbil_total_sol_vaerdi` (`DKK`, `state_class: total`, `ev_sol_kwh × import_dkk`)
 
 ### `utility_meter` Tracking
 - **Grid (daily & monthly):** `dagens_{import_forbrug,eksport_maengde,import_omkostning,eksport_indtaegt,egenforbrug,besparelse}`, monthly totals (`elektricitet_total_*_maned` / `..._maaned`)
-- **EV (daily, monthly & yearly):** `elbil_{energi,omkostning}_{i_dag,maned,ar}`
+- **EV (daily, monthly & yearly):** `elbil_{energi,omkostning,energi_grid,energi_sol,sol_vaerdi}_{i_dag,maned,ar}` *(Nov+Dec 2026 seeded: `468.03 kWh / 845.33 DKK` grid, `33.79 kWh / 73.15 DKK` solar)*
 
 ### Battery Economics, Health & Optimizer Sensors/Helpers
 - **Helpers:** `input_select.battery_forecast_horizon` (`48 timer` / `24 timer`, persists across restarts), `input_select.battery_wear_cost_mode` (`Forventet levetid` / `Garanti` / `Manuel`, default **`Forventet levetid`**), `input_number.battery_cost_eur` (`9098.87`), `input_number.battery_eur_dkk_rate` (`7.46`), `input_number.battery_warranty_cycles` (`3010`), `input_number.battery_expected_cycles` (`4500`), `input_number.battery_manual_cost_ore` (`46 øre`)
@@ -119,22 +125,23 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 - `input_datetime.ev_departure_deadline`, `input_number.ev_charge_power_kw`
 - `input_number.ev_target_soc` (`10–100%`, default `80%`) ↔ `input_text.ev_target_soc_input` (bidirectional sync automations)
 - `sensor.elbil_mangler_energi`, `binary_sensor.ev_smart_charge_window`, `sensor.ev_smart_charge_plan`
+- **Smart EV Battery Cover Status:** `sensor.solproduktion_15m_snit` (`statistics`, 15-min mean `pv_power`), `binary_sensor.ev_sky_timeout` (`pv_power < 1000 W` for `10 min`), `binary_sensor.batteri_sky_daekning` (`Charging with PV surplus` + `PV15m >= 1400 W` + no cloud timeout), `binary_sensor.batteri_spidslast_overskud` (`free_ev_kwh > 0.05 kWh`), `binary_sensor.batteri_elbilsdaekning` (`batteri_sky_daekning && batteri_spidslast_overskud`)
 
 ## Dashboard Layout (Danish, 5 Tabs)
 1. **`Hjem` (3-col masonry):**
    - Col 1: Weather (`weather.forecast_hjem`, hourly 48h forecast) + weather `history-graph` + **`Solprognose`** (Solcast remaining/tomorrow) + **`Energiflow`** (`power-flow-card-plus` with live Solar, Grid, Battery+SOC, Home, and `BMW iX3`)
-   - Col 2: `Dagens Nøgletal` + `Ladeplan` (shows `dd/mm 00:00–00:00 | 0 min` / `0 t` when disabled; reads directly from `sensor.battery_plan_status`) + `Hjemmebatteri` (single optimizer controls incl. `Plan-horisont` `48 timer` / `24 timer`)
+   - Col 2: `Dagens Nøgletal` (`Egetforbrug i dag`) + `Ladeplan` (shows duration **and** estimated cost, e.g. `Samlet: Husbatteri 15min/ 0,33kr BMW iX3 0t/ 0,00kr`; reads `sensor.battery_plan_status` + `binary_sensor.ev_smart_charge_window`) + `Hjemmebatteri` (single optimizer controls incl. `Plan-horisont` `48 timer` / `24 timer`)
    - Col 3 (aligned 48h `vertical-stack`): **`Købs/ Salgspriser`** (`Købspris` / `Salgspris`) → **`Batteri`** (`custom:battery-timeline-card`) → **`Opladning/ Afladning`** (SOC % + Solcast 48t kW + actual SMA PV kW via 5-min statistics, live `Faktisk sol (i dag)` Wh in header)
-2. **`Historie` (2-col sections):** Monthly economy, price history, self-consumption kWh, cumulative economy (2023 → now, from `/local/el_historik_monthly.json`)
+2. **`Historie` (2-col sections):** Full-width **`Daglig økonomi (kr.)`** (`custom:daily-econ-card` with month selector, MTD accumulating legends, live today overlay) above 2×2 monthly charts (`Månedlig økonomi`, `Egetforbrug pr. måned`, `Prishistorik`, `Akkumuleret økonomi`). Consistent colors across all charts: **Import = rød (`#e74c3c`)**, **Eksport = grøn (`#27ae60`)**, **`Egetforbrug` = gul (`#f39c12`)**, **`Elbil omkostning` = blå (`#2980b9`)**.
 3. **`Batteri` (3-col sections):** Annual balance (with `15/02/25` expansion marker), efficiency over time (monthly raw + rolling 12m raw + rolling 12m marginal), SOH % & measured usable AC kWh, module history markdown, `custom:battery-econ-card` (`Batteriøkonomi & slitage` with click-to-expand inline explanations on every field)
-4. **`Elbil` (3-col sections):** BMW iX3 vehicle image + `Bilstatus`, `Ladeplan` + `Smart elbilsladning`, `Elbil forbrug & omkostning` + `Dæktryk` + `Sidste tur & klimatisering`
+4. **`Elbil` (3-col sections):** BMW iX3 vehicle image + `Bilstatus`, `Ladeplan` + `Smart elbilsladning` (incl. `Hjemmebatteri til elbil` status chip box showing `● Låst` / `● Tilladt` / `● Manuelt fri` + `Skydækning` & `Spidslast-overskud`), `Elbil forbrug & omkostning` (full daily/monthly/yearly/total grid vs. solar split + solar value) + `Dæktryk` + `Sidste tur & klimatisering`
 5. **`Sensorer`:** Raw SMA, Solcast & Energi Data Service diagnostic sensors
 
 ## Live Automations (`automations.yaml`)
 1. **`Solcast: Controlled API Updates`** — every 3 h in daylight + 10 min before sunset.
 2. **`EV Charger: Smart Charging Before Deadline`** — activates `boost_charging` during cheapest slots before `ev_departure_deadline` (15-min auto-detected); falls back to `optimized_charging` (PV surplus) outside the window.
 3. **`SMA Battery: Optimized Plan & EV Discharge Lock` (`sma_battery_ev_arbiter`)** — single rule driven by `battery_planner.py`, refreshes every 5 min + immediate `fuse_guard` above `15,500 W`:
-   - Priority 1: Hold battery at `0 W` whenever EV charger `> 500 W` (and lock enabled or battery planned `grid` charge active).
+   - Priority 1: Hold battery at `0 W` whenever EV charger `> 500 W` and **either** (`ev_battery_lock_enabled` is `on` **and** `binary_sensor.batteri_elbilsdaekning` is `off`) **or** battery planned `grid` charge is active (25 A fuse protection).
    - Priority 2: Hold `0 W` on `hold` (save charge for higher-priced peaks).
    - Priority 3: Force-charge on `grid` (when `battery_grid_charge_enabled` is `on`), capped at `min(slider_w, 16000 - (grid_w - bat_chg_w))`.
    - Default: Release Modbus control (`40151 = 803`).

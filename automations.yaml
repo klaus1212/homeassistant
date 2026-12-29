@@ -44,6 +44,7 @@
       entity_id:
         - input_boolean.battery_grid_charge_enabled
         - input_boolean.ev_battery_lock_enabled
+        - binary_sensor.batteri_elbilsdaekning
         - sensor.battery_plan_status
     - trigger: numeric_state
       entity_id: sensor.smaev_3023614148_charging_station_power
@@ -65,16 +66,22 @@
       id: refresh
   actions:
     - choose:
-        # Priority 1: Always protect 25 A fuse & lock battery while EV is charging (> 500 W)
+        # Priority 1: Always protect 25 A fuse & lock battery while EV charges (> 500 W)
+        # unless smart EV cover (1 && 2: cloud cover + peak surplus) allows discharge
         - conditions:
             - condition: numeric_state
               entity_id: sensor.smaev_3023614148_charging_station_power
               above: 500
             - condition: or
               conditions:
-                - condition: state
-                  entity_id: input_boolean.ev_battery_lock_enabled
-                  state: "on"
+                - condition: and
+                  conditions:
+                    - condition: state
+                      entity_id: input_boolean.ev_battery_lock_enabled
+                      state: "on"
+                    - condition: state
+                      entity_id: binary_sensor.batteri_elbilsdaekning
+                      state: "off"
                 - condition: and
                   conditions:
                     - condition: state

@@ -411,16 +411,22 @@ def optimize_plan(
         })
 
     # Compute arbitrage profit strictly attributable to grid-charged energy
+    dis_val_dkk = sum(
+        bat_dis_ac[i] * slots_in[i]["price_ore"] / 100.0
+        for i in range(start_idx, n)
+    )
+    avg_dis_ore = (dis_val_dkk * 100.0) / totals["bat_dis_kwh"] if totals["bat_dis_kwh"] > EPS else 0.0
+
+    # Surplus battery energy (AC kWh) over the next 24h beyond min reserve & planned discharges
+    end_24h_ts = now_floor_ts + 24 * 3600
+    e_slice = [e_final[i + 1] for i in range(start_idx, n) if slots_in[i]["ts"] < end_24h_ts]
+    min_e_24h = min(e_slice) if e_slice else e_now
+    free_ev_kwh = max(0.0, (min_e_24h - e_min) * eta_d)
+
     grid_delivered_kwh = totals["grid_chg_kwh"] * eta_rt
     if grid_delivered_kwh > EPS:
         # Compare value of discharged energy vs cost of grid-charged energy
         avg_chg_ore = (totals["grid_charge_dkk"] * 100.0) / totals["grid_chg_kwh"]
-        # Weighted average price of all discharge slots as good approximation for summary
-        dis_val_dkk = sum(
-            bat_dis_ac[i] * slots_in[i]["price_ore"] / 100.0
-            for i in range(start_idx, n)
-        )
-        avg_dis_ore = (dis_val_dkk * 100.0) / totals["bat_dis_kwh"] if totals["bat_dis_kwh"] > EPS else 0.0
         totals["avoided_peak_dkk"] = grid_delivered_kwh * avg_dis_ore / 100.0
         totals["wear_cost_dkk"] = grid_delivered_kwh * wear_cost_ore / 100.0
         totals["net_arbitrage_dkk"] = totals["avoided_peak_dkk"] - totals["grid_charge_dkk"] - totals["wear_cost_dkk"]
@@ -477,6 +483,8 @@ def optimize_plan(
         "solar_chg_kwh": round(totals["solar_chg_kwh"], 2),
         "grid_chg_kwh": round(totals["grid_chg_kwh"], 2),
         "avg_grid_chg_ore": round(avg_chg_ore, 1),
+        "avg_dis_ore": round(avg_dis_ore, 1),
+        "free_ev_kwh": round(free_ev_kwh, 2),
         "bat_dis_kwh": round(totals["bat_dis_kwh"], 2),
         "grid_buy_kwh": round(totals["grid_buy_kwh"], 2),
         "grid_buy_dkk": round(totals["grid_buy_dkk"], 2),
