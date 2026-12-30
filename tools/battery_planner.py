@@ -885,6 +885,75 @@ def main() -> None:
         except Exception:
             pass
 
+    # Apply planned Smart Vask (AEG L8FQS968E) solar-forecast check & load reservation
+    ws_in = payload.get("washer") or {}
+    ws_prog = str(ws_in.get("program") or "cotton").strip() or "cotton"
+    try:
+        ws_est_kwh = max(0.1, min(5.0, float(ws_in.get("est_kwh") or 0.75)))
+    except Exception:
+        ws_est_kwh = 0.75
+    ws_limit_w = float(ws_in.get("solar_limit_w") or 500.0)
+    ws_limit_kw = max(0.1, ws_limit_w / 1000.0)
+    ws_summary: Dict[str, Any] = {
+        "active": False,
+        "program": ws_prog,
+        "est_kwh": round(ws_est_kwh, 2),
+        "solar_expected": False,
+        "solar_limit_w": int(round(ws_limit_w)),
+        "solar_peak_surplus_w": 0,
+        "solar_first_hhmm": "",
+        "backup_hhmm": "",
+    }
+    ws_dur_min = int(ws_in.get("duration_min") or 0)
+    ws_dl_str = str(ws_in.get("deadline") or "").strip()
+    if ws_dl_str:
+        try:
+            ws_dl_utc = _parse_iso_to_utc(ws_dl_str)
+            ws_dl_ts = int(ws_dl_utc.timestamp())
+            surplus_slots = 0
+            peak_surplus_kw = 0.0
+            first_surplus_slot = None
+            for s in slots:
+                if now_floor_ts <= s["ts"] < ws_dl_ts:
+                    surp = max(0.0, s["pv_kw"] - s["house_kw"])
+                    if surp > peak_surplus_kw:
+                        peak_surplus_kw = surp
+                    if surp >= ws_limit_kw:
+                        surplus_slots += 1
+                        if first_surplus_slot is None:
+                            first_surplus_slot = s
+            ws_summary["solar_peak_surplus_w"] = int(round(peak_surplus_kw * 1000.0))
+            if surplus_slots >= 2 and first_surplus_slot is not None:
+                ws_summary["solar_expected"] = True
+                ws_summary["solar_first_hhmm"] = first_surplus_slot["dk_dt"].strftime("%H:%M")
+                ws_summary["solar_first_iso"] = first_surplus_slot["dk_dt"].isoformat()
+            if ws_dur_min > 0:
+                bk_dk = _utc_to_dk(ws_dl_utc - dt.timedelta(minutes=ws_dur_min))
+                dk_today_ws = _utc_to_dk(now_utc).date()
+                ws_summary["backup_hhmm"] = bk_dk.strftime("%H:%M") if bk_dk.date() == dk_today_ws else bk_dk.strftime("%d/%m %H:%M")
+        except Exception:
+            pass
+
+    ws_reserve_start = ws_summary.get("solar_first_iso") if ws_summary["solar_expected"] else ws_in.get("start")
+    if ws_in.get("active") and ws_reserve_start and ws_dur_min > 0:
+        try:
+            ws_start_ts = int(_floor_15(_parse_iso_to_utc(str(ws_reserve_start))).timestamp())
+            ws_n_slots = max(1, int(math.ceil(ws_dur_min / 15.0)))
+            ws_end_ts = ws_start_ts + ws_n_slots * 900
+            ws_extra_kw = ws_est_kwh / (ws_n_slots * SLOT_HOURS)
+            ws_applied = 0
+            for s in slots:
+                if ws_start_ts <= s["ts"] < ws_end_ts:
+                    s["house_kw"] = s["house_kw"] + ws_extra_kw
+                    ws_applied += 1
+            if ws_applied > 0:
+                ws_summary["active"] = True
+                ws_summary["start"] = str(ws_reserve_start)
+                ws_summary["duration_min"] = ws_dur_min
+                ws_summary["slots_applied"] = ws_applied
+        except Exception:
+            pass
+
     horizon_hours = 24 if int(payload.get("horizon_hours", 48)) <= 24 else 48
     if horizon_hours == 24:
         horizon_end_ts = int((_floor_15(now_utc) + dt.timedelta(hours=24)).timestamp())
@@ -933,6 +1002,7 @@ def main() -> None:
     plan["solcast_48h"] = solcast_48h
     plan["summary"]["solar_forecast_tomorrow_kwh"] = round(sol_tom_kwh, 2)
     plan["summary"]["dishwasher"] = dw_summary
+    plan["summary"]["washer"] = ws_summary
 
     out_path = Path(args.output_file)
     out_path.parent.mkdir(parents=True, exist_ok=True)

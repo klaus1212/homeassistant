@@ -75,6 +75,9 @@ input_boolean:
   dishwasher_smart_enabled:
     name: "Smart opvask"
     icon: mdi:dishwasher
+  washer_smart_enabled:
+    name: "Smart vask"
+    icon: mdi:washing-machine
 
 input_select:
   battery_forecast_horizon:
@@ -120,6 +123,10 @@ input_datetime:
     has_time: true
   dishwasher_deadline:
     name: "Færdig senest (opvask)"
+    has_date: true
+    has_time: true
+  washer_deadline:
+    name: "Færdig senest (vask)"
     has_date: true
     has_time: true
 
@@ -192,6 +199,14 @@ input_number:
     icon: mdi:tune
   dishwasher_solar_surplus_w:
     name: "Soloverskud-grænse (opvask)"
+    min: 500
+    max: 4000
+    step: 100
+    unit_of_measurement: "W"
+    mode: slider
+    icon: mdi:solar-power
+  washer_solar_surplus_w:
+    name: "Soloverskud-grænse (vask)"
     min: 500
     max: 4000
     step: 100
@@ -480,6 +495,164 @@ template:
             {%- set eds = 'sensor.vaerksted_energi_data_service' %}
             {%- set deadline = as_datetime(states('input_datetime.dishwasher_deadline')) %}
             {%- set rem_min = states('sensor.opvask_varighed_min') | int(0) %}
+            {%- if deadline is none or rem_min <= 0 %}
+              {{ '' }}
+            {%- else %}
+              {%- set deadline = deadline | as_local %}
+              {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
+              {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
+              {%- set raw = raw_today + raw_tomorrow %}
+              {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
+              {%- set k = ((rem_min / slot_mins) | round(6) | round(0, 'ceil') | int) %}
+              {%- set n = now() %}
+              {%- set now_slot = n.replace(minute=(n.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
+              {%- set ns = namespace(slots=[], best_sum=1e12, best_start=none) %}
+              {%- for entry in raw %}
+                {%- set dt_raw = as_datetime(entry.hour) | as_local %}
+                {%- set dt = dt_raw.replace(minute=(dt_raw.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
+                {%- if dt >= now_slot and dt < deadline %}
+                  {%- set ns.slots = ns.slots + [{'dt': dt, 'p': entry.price | float(9999)}] %}
+                {%- endif %}
+              {%- endfor %}
+              {%- set sorted = ns.slots | sort(attribute='dt') %}
+              {%- set total = sorted | length %}
+              {%- if total >= k %}
+                {%- for i in range(0, total - k + 1) %}
+                  {%- set s0 = sorted[i].dt %}
+                  {%- set slast = sorted[i + k - 1].dt %}
+                  {%- if ((slast - s0).total_seconds() | round(0) | int) == (k - 1) * slot_mins * 60 %}
+                    {%- set wsum = sorted[i:i + k] | map(attribute='p') | sum %}
+                    {%- if wsum < ns.best_sum %}
+                      {%- set ns.best_sum = wsum %}
+                      {%- set ns.best_start = s0 %}
+                    {%- endif %}
+                  {%- endif %}
+                {%- endfor %}
+              {%- endif %}
+              {{ ns.best_start.isoformat() if ns.best_start is not none else '' }}
+            {%- endif %}
+
+      - name: "Vask Soloverskud"
+        unique_id: washer_solar_surplus_active
+        delay_on: "00:05:00"
+        icon: mdi:solar-power
+        state: >
+          {%- set bat_chg_w = states('sensor.sn_3012375391_battery_power_charge_total') | float(0) %}
+          {%- set imp_w = states('sensor.sn_3012375391_metering_power_absorbed') | float(0) %}
+          {%- set exp_w = states('sensor.sn_3012375391_metering_power_supplied') | float(0) %}
+          {%- set surplus_w = [0, (bat_chg_w - imp_w) + exp_w] | max %}
+          {%- set limit_w = states('input_number.washer_solar_surplus_w') | float(500) %}
+          {{ surplus_w >= limit_w }}
+        attributes:
+          surplus_w: >
+            {%- set bat_chg_w = states('sensor.sn_3012375391_battery_power_charge_total') | float(0) %}
+            {%- set imp_w = states('sensor.sn_3012375391_metering_power_absorbed') | float(0) %}
+            {%- set exp_w = states('sensor.sn_3012375391_metering_power_supplied') | float(0) %}
+            {{ [0, (bat_chg_w - imp_w) + exp_w] | max | round(0) | int }}
+          export_w: "{{ states('sensor.sn_3012375391_metering_power_supplied') | float(0) | round(0) | int }}"
+          bat_charge_w: "{{ states('sensor.sn_3012375391_battery_power_charge_total') | float(0) | round(0) | int }}"
+
+      - name: "Vask Ladevindue"
+        unique_id: washer_smart_charge_window
+        icon: mdi:calendar-clock
+        state: >
+          {%- set eds = 'sensor.vaerksted_energi_data_service' %}
+          {%- set deadline = as_datetime(states('input_datetime.washer_deadline')) %}
+          {%- set rem_min = states('sensor.vask_varighed_min') | int(0) %}
+          {%- if deadline is none or rem_min <= 0 %}
+            false
+          {%- else %}
+            {%- set deadline = deadline | as_local %}
+            {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
+            {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
+            {%- set raw = raw_today + raw_tomorrow %}
+            {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
+            {%- set k = ((rem_min / slot_mins) | round(6) | round(0, 'ceil') | int) %}
+            {%- set n = now() %}
+            {%- set now_slot = n.replace(minute=(n.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
+            {%- set ns = namespace(slots=[], best_sum=1e12, best_start=none) %}
+            {%- for entry in raw %}
+              {%- set dt_raw = as_datetime(entry.hour) | as_local %}
+              {%- set dt = dt_raw.replace(minute=(dt_raw.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
+              {%- if dt >= now_slot and dt < deadline %}
+                {%- set ns.slots = ns.slots + [{'dt': dt, 'p': entry.price | float(9999)}] %}
+              {%- endif %}
+            {%- endfor %}
+            {%- set sorted = ns.slots | sort(attribute='dt') %}
+            {%- set total = sorted | length %}
+            {%- if k > 0 and total >= k %}
+              {%- for i in range(0, total - k + 1) %}
+                {%- set s0 = sorted[i].dt %}
+                {%- set slast = sorted[i + k - 1].dt %}
+                {%- if ((slast - s0).total_seconds() | round(0) | int) == (k - 1) * slot_mins * 60 %}
+                  {%- set wsum = sorted[i:i + k] | map(attribute='p') | sum %}
+                  {%- if wsum < ns.best_sum %}
+                    {%- set ns.best_sum = wsum %}
+                    {%- set ns.best_start = s0 %}
+                  {%- endif %}
+                {%- endif %}
+              {%- endfor %}
+              {{ ns.best_start is not none and now_slot == ns.best_start }}
+            {%- else %}
+              false
+            {%- endif %}
+          {%- endif %}
+        attributes:
+          plan_text: >
+            {%- set eds = 'sensor.vaerksted_energi_data_service' %}
+            {%- set deadline = as_datetime(states('input_datetime.washer_deadline')) %}
+            {%- set rem_min = states('sensor.vask_varighed_min') | int(0) %}
+            {%- if rem_min <= 0 %}
+              Vælg et program (resttid mangler)
+            {%- elif deadline is none %}
+              Sæt "Færdig senest"
+            {%- else %}
+              {%- set deadline = deadline | as_local %}
+              {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
+              {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
+              {%- set raw = raw_today + raw_tomorrow %}
+              {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
+              {%- set k = ((rem_min / slot_mins) | round(6) | round(0, 'ceil') | int) %}
+              {%- set n = now() %}
+              {%- set now_slot = n.replace(minute=(n.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
+              {%- set ns = namespace(slots=[], best_sum=1e12, best_start=none) %}
+              {%- for entry in raw %}
+                {%- set dt_raw = as_datetime(entry.hour) | as_local %}
+                {%- set dt = dt_raw.replace(minute=(dt_raw.minute // slot_mins) * slot_mins, second=0, microsecond=0) %}
+                {%- if dt >= now_slot and dt < deadline %}
+                  {%- set ns.slots = ns.slots + [{'dt': dt, 'p': entry.price | float(9999)}] %}
+                {%- endif %}
+              {%- endfor %}
+              {%- set sorted = ns.slots | sort(attribute='dt') %}
+              {%- set total = sorted | length %}
+              {%- if total < k %}
+                For kort tid før deadline
+              {%- else %}
+                {%- for i in range(0, total - k + 1) %}
+                  {%- set s0 = sorted[i].dt %}
+                  {%- set slast = sorted[i + k - 1].dt %}
+                  {%- if ((slast - s0).total_seconds() | round(0) | int) == (k - 1) * slot_mins * 60 %}
+                    {%- set wsum = sorted[i:i + k] | map(attribute='p') | sum %}
+                    {%- if wsum < ns.best_sum %}
+                      {%- set ns.best_sum = wsum %}
+                      {%- set ns.best_start = s0 %}
+                    {%- endif %}
+                  {%- endif %}
+                {%- endfor %}
+                {%- if ns.best_start is none %}
+                  Intet sammenhængende vindue
+                {%- else %}
+                  {%- set best_end = ns.best_start + timedelta(minutes=rem_min) %}
+                  {%- set avg_ore = (ns.best_sum / k) | round(0) | int %}
+                  {%- set end_fmt = best_end.strftime('%H:%M') if ns.best_start.date() == best_end.date() else best_end.strftime('%d/%m %H:%M') %}
+                  {{ ns.best_start.strftime('%d/%m %H:%M') ~ '–' ~ end_fmt ~ ' (snit ' ~ avg_ore ~ ' øre)' }}
+                {%- endif %}
+              {%- endif %}
+            {%- endif %}
+          best_start_iso: >
+            {%- set eds = 'sensor.vaerksted_energi_data_service' %}
+            {%- set deadline = as_datetime(states('input_datetime.washer_deadline')) %}
+            {%- set rem_min = states('sensor.vask_varighed_min') | int(0) %}
             {%- if deadline is none or rem_min <= 0 %}
               {{ '' }}
             {%- else %}
@@ -852,6 +1025,88 @@ template:
             {%- set sm = state_attr('sensor.battery_plan_status', 'summary') or {} %}
             {%- set dw = sm.get('dishwasher') or {} %}
             {{ dw.get('active', false) }}
+
+      - name: "Vask Varighed Min"
+        unique_id: washer_duration_minutes
+        unit_of_measurement: "min"
+        icon: mdi:timer-outline
+        state: >
+          {%- set raw = states('sensor.vaskemaskine_aeg_time_left') %}
+          {%- set unit = state_attr('sensor.vaskemaskine_aeg_time_left', 'unit_of_measurement') or 'h' %}
+          {%- if raw | is_number and (raw | float(0)) > 0 %}
+            {{ ((raw | float(0)) * (60 if unit == 'h' else 1)) | round(0) | int }}
+          {%- else %}
+            {%- set prog = (states('select.bryggers_vaskemaskine_aeg_program') or '') | lower %}
+            {%- if 'eco' in prog %}
+              210
+            {%- elif 'cotton' in prog %}
+              180
+            {%- elif 'synth' in prog %}
+              130
+            {%- elif 'delic' in prog %}
+              75
+            {%- elif 'wool' in prog %}
+              65
+            {%- elif 'okopower' in prog or 'oko_power' in prog %}
+              59
+            {%- elif '20' in prog or 'quick' in prog %}
+              20
+            {%- elif 'steam' in prog %}
+              25
+            {%- elif 'spin' in prog or 'drain' in prog %}
+              15
+            {%- else %}
+              160
+            {%- endif %}
+          {%- endif %}
+
+      - name: "Vask Estimeret Forbrug"
+        unique_id: washer_estimated_kwh
+        unit_of_measurement: "kWh"
+        device_class: energy
+        icon: mdi:lightning-bolt-outline
+        state: >
+          {%- set t = (states('select.bryggers_vaskemaskine_aeg_temperature') or '') | lower %}
+          {%- if 'cold' in t or '20' in t %}
+            0.25
+          {%- elif '30' in t %}
+            0.45
+          {%- elif '40' in t %}
+            0.75
+          {%- elif '50' in t %}
+            0.95
+          {%- elif '60' in t %}
+            1.15
+          {%- elif '90' in t or '95' in t %}
+            1.90
+          {%- else %}
+            0.75
+          {%- endif %}
+        attributes:
+          temperature: "{{ states('select.bryggers_vaskemaskine_aeg_temperature') }}"
+          program: "{{ states('select.bryggers_vaskemaskine_aeg_program') }}"
+          included_in_plan: >
+            {%- set sm = state_attr('sensor.battery_plan_status', 'summary') or {} %}
+            {%- set ws = sm.get('washer') or {} %}
+            {{ ws.get('active', false) }}
+
+      - name: "Vask Plan"
+        unique_id: washer_smart_plan
+        icon: mdi:washing-machine
+        state: >
+          {%- set sm = state_attr('sensor.battery_plan_status', 'summary') or {} %}
+          {%- set ws = sm.get('washer') or {} %}
+          {%- if is_state('input_boolean.washer_smart_enabled', 'off') %}
+            Smart vask slået fra
+          {%- elif is_state('binary_sensor.vask_soloverskud', 'on') %}
+            Klar til soloverskud nu
+          {%- elif ws.get('solar_expected', false) %}
+            {%- set t_sol = ws.get('solar_first_hhmm', '') %}
+            {%- set t_bk = ws.get('backup_hhmm', '') %}
+            {{ ('Venter på sol (ca. ' ~ t_sol ~ (', backup ' ~ t_bk if t_bk else '') ~ ')')[:250] }}
+          {%- else %}
+            {{ state_attr('binary_sensor.vask_ladevindue', 'plan_text') or 'Ingen plan' }}
+          {%- endif %}
 
   # Trigger-based incremental accumulation every 5 minutes at :50 seconds
   # (10s before every 15-min price rollover at :00/:15/:30/:45) so every kWh
@@ -1370,6 +1625,15 @@ shell_command:
         "solar_limit_w": states("input_number.dishwasher_solar_surplus_w") | int(500),
         "duration_min": states("sensor.opvask_varighed_min") | int(199),
         "program": states("sensor.kokken_dishwasher_program") if (has_value("sensor.kokken_dishwasher_program") and states("sensor.kokken_dishwasher_program") != "no_program") else states("input_select.dishwasher_program_select")
+      },
+      "washer": {
+        "active": is_state("input_boolean.washer_smart_enabled", "on") and (states("sensor.bryggers_vaskemaskine_aeg_appliance_state") in ["ready_to_start", "idle", "delayed_start", "paused", "off"]) and ((state_attr("binary_sensor.vask_ladevindue", "best_start_iso") or "") != ""),
+        "start": state_attr("binary_sensor.vask_ladevindue", "best_start_iso") or "",
+        "deadline": states("input_datetime.washer_deadline") if has_value("input_datetime.washer_deadline") else "",
+        "solar_limit_w": states("input_number.washer_solar_surplus_w") | int(500),
+        "duration_min": states("sensor.vask_varighed_min") | int(180),
+        "est_kwh": states("sensor.vask_estimeret_forbrug") | float(0.75),
+        "program": states("select.bryggers_vaskemaskine_aeg_program") if has_value("select.bryggers_vaskemaskine_aeg_program") else "cotton"
       },
       "prices": ns.p
     } | to_json }}'
