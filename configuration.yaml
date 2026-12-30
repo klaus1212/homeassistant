@@ -1,5 +1,20 @@
-# Loads default set of integrations. Do not remove.
-default_config:
+# Slim replacement for default_config: tailored for DS218play (643 MB usable RAM).
+# Drops heavy unused components (go2rtc, stream, ffmpeg, web_rtc, bluetooth, usb,
+# assist/voice/llm, media_source, and ssdp/dhcp/zeroconf auto-discovery).
+# Keeps cloud: ONLY because Miele uses Home Assistant Link (auth_implementation: cloud).
+cloud:
+energy:
+history:
+logbook:
+mobile_app:
+my:
+sun:
+webhook:
+homeassistant_alerts:
+
+# Cut routine INFO log writes to DS218play HDD
+logger:
+  default: warning
 
 # Keep raw state history leaner on DS218play (1 GB RAM / HDD);
 # long-term statistics (`statistics` table) are unaffected.

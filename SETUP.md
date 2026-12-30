@@ -8,7 +8,9 @@ Encryptionkey: !secret ha_encryption_key
 - **IP:** !secret syn_ds218play_ip:8123
 - **SSH:** `ssh -p 49153 ehman@!secret syn_ds218play_ip` (or `ssh ehman@ds218play` on LAN)
 - **Control (sudoers `/etc/sudoers.d/ha-control`):** `ehman` has `NOPASSWD` for `/usr/syno/bin/synopkg {stop,start,restart} homeassistant` *(Note: Windows `id_ed25519` key is installed in `~/.ssh/authorized_keys`, though Synology DSM's `sshd` currently rejects non-interactive remote commands with `Permission denied, please try again.`)*
-- **Recorder Tuning (`configuration.yaml`):** `purge_keep_days: 7`, `commit_interval: 30` (reduces HDD I/O & RAM pressure on DS218play; long-term `statistics` table unaffected)
+- **Recorder Tuning (`configuration.yaml`):** `purge_keep_days: 7`, `commit_interval: 30` (reduces HDD I/O & RAM pressure on DS218play; long-term `statistics` table unaffected). Repacked `2026-12-30` (`459.2 MB → 348.3 MB`, `-111 MB`).
+- **Slim `default_config:` & Logger (`configuration.yaml`, `2026-12-30`):** Replaced `default_config:` with only `cloud`, `energy`, `history`, `logbook`, `mobile_app`, `my`, `sun`, `webhook`, `homeassistant_alerts` + `logger: default: warning` (drops `go2rtc`, `stream`, `ffmpeg`, `web_rtc`, `assist`/`voice`/`llm`, `bluetooth`, `usb`, `media_source`, `ssdp`/`dhcp`/`zeroconf`). **`cloud:` MUST stay** because Miele uses *Home Assistant Link* (`auth_implementation: cloud`). Measured DS218play improvement: `load` **`3.26 → 0.22`**, `IO` **`3.12 → 0.14`**, available RAM **`94 → 127 MB`**, swap **`846 → 614 MB`**, HA `RSS` **`218 → 175 MB`** (`VSZ 2,394 → 1,944 MB`).
+- **Mount Task (`Mount HomeAss Config`):** DSM Task Scheduler `Boot-up` task as **`root`** (`mount --bind /volume1/@appdata/homeassistant /volume1/homeassistant`) — keep as `root` (non-root cannot mount). Updated `2026-12-30` with wait loop for `/volume1/@appdata/homeassistant` so boot timing doesn't drop `H:\`.
 - **Hyper Backup Task Scheduler:** `Stop_Home_Assistant_For_Backup` (`10:25`) → USB backup (`10:30`) → `Start_Home_Assistant_After_Backup` (`10:34`) waits on `^(img_backup|img_worker|synobackup)$` + `sleep 60` before starting HA
 - **Remote Access (Tailscale):** Installed via Synology Package Center on `ds218play` + Tailscale app on iPhone 15 & PC (zero open router ports, WireGuard encryption). HA URL: `http://ds218play.tail849971.ts.net:8123` (or `http://100.108.148.121:8123`) — set as *Ekstern URL* in the iOS Home Assistant app. *(Remember: **Disable key expiry** on `ds218play` in Tailscale Admin, **VPN On Demand** for Cellular on iPhone, and 2FA on Google/HA. Old `NordVPN IKE` On-Demand profile removed from iPhone so Tailscale could register its VPN profile. Browser "Not secure" warning on HTTP/self-signed DSM cert is normal inside the encrypted Tailscale tunnel.)*
 
@@ -103,7 +105,7 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 - **Energi Data Service** (`v1.6.24`) — DK1 15-min Import/Export prices & N1 tariffs
 - **Solcast PV Forecast** (`v4.7.0`) — local 30-min cache in `solcast_solar/solcast.json`; site `d64d-3841-9f57-7849` (`12 kW` DC / `8 kW` AC / `25°` tilt / **`Azimuth: 180` (South)** — fixed from `0` = North on `2026-12-28`, restoring accurate winter forecasts)
 - **BMW CarData** (`kvanbiesen/bmw-cardata-ha v5.4.2`) — BMW iX3 50 xDrive (NA5)
-- **Blueprint Studio** (`v3.0.8`)
+- **Removed:** `Blueprint Studio` (`v3.0.8`) moved to `backups/blueprint_studio.bak-20261230` on `2026-12-30`
 - **Frontend:** `apexcharts-card` (`v3.2.0`), `power-flow-card-plus` (`v0.6.2`), `bmw-cardata-vehicle-card.js` (`v5.4.2`), `battery-timeline-card.js` (`?v=3`), `battery-econ-card.js` (`?v=1`), `help-entities-card.js` (`?v=4`), `daily-econ-card.js` (`?v=4`)
 
 ## Key Helpers & Sensors (`configuration.yaml`)
