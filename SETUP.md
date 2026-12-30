@@ -10,6 +10,7 @@ Encryptionkey: !secret ha_encryption_key
 - **Control (sudoers `/etc/sudoers.d/ha-control`):** `ehman` has `NOPASSWD` for `/usr/syno/bin/synopkg {stop,start,restart} homeassistant` *(Note: Windows `id_ed25519` key is installed in `~/.ssh/authorized_keys`, though Synology DSM's `sshd` currently rejects non-interactive remote commands with `Permission denied, please try again.`)*
 - **Recorder Tuning (`configuration.yaml`):** `purge_keep_days: 7`, `commit_interval: 30` (reduces HDD I/O & RAM pressure on DS218play; long-term `statistics` table unaffected)
 - **Hyper Backup Task Scheduler:** `Stop_Home_Assistant_For_Backup` (`10:25`) → USB backup (`10:30`) → `Start_Home_Assistant_After_Backup` (`10:34`) waits on `^(img_backup|img_worker|synobackup)$` + `sleep 60` before starting HA
+- **Remote Access (Tailscale):** Installed via Synology Package Center on `ds218play` + Tailscale app on iPhone 15 & PC (zero open router ports, WireGuard encryption). HA URL: `http://ds218play.tail849971.ts.net:8123` (or `http://100.108.148.121:8123`) — set as *Ekstern URL* in the iOS Home Assistant app. *(Remember: **Disable key expiry** on `ds218play` in Tailscale Admin, **VPN On Demand** for Cellular on iPhone, and 2FA on Google/HA. Old `NordVPN IKE` On-Demand profile removed from iPhone so Tailscale could register its VPN profile. Browser "Not secure" warning on HTTP/self-signed DSM cert is normal inside the encrypted Tailscale tunnel.)*
 
 ## Inverter, Battery, EV & EV Charger
 - **Latitude, Longitude:** 54.91838390036865, 9.886179598483615
@@ -45,6 +46,16 @@ Encryptionkey: !secret ha_encryption_key
   - `40151` (`holding`, `uint32`): External control (`802` = active, `803` = release to SMA EMS)
   - `40149` (`holding`, `int32`, W): Target power (negative = force charge, `0` = hold/lock, positive = discharge)
 
+## Dishwasher (Miele G7465)
+- **Integration:** Native `miele` integration (`device_id: 2bca3d9b3f2d699b9414e64d4970d61a`, UI name `Opvasker`, entity IDs `*_kokken_dishwasher*`)
+- **Detergent:** Uses dishwashing tabs (PowerDisk hidden from `Opvask` dashboard tab; does not affect energy calculations)
+- **Prerequisite:** `button.dishwasher_start` is disabled by integration by default — **manually enabled** in HA UI. **Mobile start** must be **On** and door closed on the machine.
+- **Supported Programs (`miele.get_programs`):** `Intensive: 1`, `Maintenance programme: 2`, `ECO: 3`, `Auto: 7`, `SolarSave: 9`, `Gentle: 10`, `ExtraQuiet: 11`, `Hygiene: 12`, `QuickPowerWash: 13`, `PowerWash: 44`
+- **API Quirks (verified `2026-12-30`):**
+  - `miele` 3rd-party Cloud API only exposes per-cycle `ecoFeedback` (not the historical Statistics tab in the Miele app) — HA logs each finished cycle locally instead.
+  - `switch.kokken_dishwasher_power` (`turn_on`) can time out (`Failed to set state`) while the dishwasher wakes up; `script.opvask_start_selected_program` uses `continue_on_error: true` + `12 s` delay before calling `miele.set_program`.
+  - Official `miele.set_program` schema takes both `device_id` and `program_id` under `data:`.
+
 ## Energy Provider & Pricing
 - **Provider:** Norlys (DK1 — `West of the great belt`)
 - **Net Operator:** N1 (`N1 A/S - 131`, GLN `5790001089030`, type `CD` / `D03`)
@@ -79,8 +90,10 @@ Encryptionkey: !secret ha_encryption_key
 To avoid freezing the DS218play on multi-year SQLite queries, all history, battery health, and 48h planning charts read compact JSON files in `H:\config\www\` (`/local/...`):
 - **`tools/update_el_historik.py`** → `www/el_historik_monthly.json` + **`www/el_historik_daily.json`** (compact `[day, imp, exp, self, ev_grid, ev_sol]` arrays for all 45 months; preserves backfilled Nov/Dec 1–29 EV values; runs nightly at `03:15:00`)
 - **`tools/update_battery_health.py`** → `www/battery_health.json` (annual + monthly + rolling 12-month raw & marginal regression efficiency, `7.68 → 12.80 kWh` expansion split, per-module throughput, live SMA SOH % log; runs nightly at `03:15:30`)
-- **`tools/battery_planner.py`** → `www/battery_plan.json` (single unified optimizer with selectable **`24 timer` / `48 timer`** horizon via `input_select.battery_forecast_horizon`; always emits full `solcast_48h` curve; exports **`avg_dis_ore`** and **`free_ev_kwh`** in `summary` for smart EV battery cover; reads Solcast `solcast_solar/solcast.json`, `data/house_profile.json`, rolling 12m marginal efficiency, live SOH capacity, Modbus backup reserve `40723`, active wear cost, `allow_grid_charge`, and EV reserved slots; runs every 15 min at `:XX:20` + on input changes; `--learn` updates `house_profile.json` nightly subtracting EV `Wh / 1000`)
+- **`tools/battery_planner.py`** → `www/battery_plan.json` (single unified optimizer with selectable **`24 timer` / `48 timer`** horizon via `input_select.battery_forecast_horizon`; always emits full `solcast_48h` curve; exports **`avg_dis_ore`** and **`free_ev_kwh`** in `summary` for smart EV battery cover; checks Solcast solar surplus before dishwasher deadline and reserves estimated dishwasher kWh in `house_kw` when `Smart opvask` is on; reads Solcast `solcast_solar/solcast.json`, `data/house_profile.json`, `data/dishwasher_profile.json`, rolling 12m marginal efficiency, live SOH capacity, Modbus backup reserve `40723`, active wear cost, `allow_grid_charge`, and EV reserved slots; runs every 15 min at `:XX:20` + on input changes; `--learn` updates `house_profile.json` nightly subtracting EV `Wh / 1000`; **`--log-dishwasher`** records completed Miele washes)
 - **`data/house_profile.json`** — seeded from 2026 Ennox Power CSVs (non-EV weekday/weekend × winter/summer hourly kW curve)
+- **`data/dishwasher_profile.json`** — per-program running average kWh (seeded with `Automatic: 1.2 kWh`; normalizes `Auto` ↔ `Automatic`)
+- **`data/dishwasher_history.jsonl`** — append-only log (one JSON object per completed wash: `ts`, `program`, `kwh`, `water_l`, `duration_min`, `price_ore`, `energy_forecast_pct`, `water_forecast_pct`) for future statistics
 - **`www/battery-timeline-card.js`** (`?v=3`, registered in `lovelace_resources`) — custom 48h `history-graph`-style timeline card reading `/local/battery_plan.json` (**Sol = gul**, **Grid = grøn**, **Aflade = rød**, **Låst = blå**, **Passiv = lys grå**)
 - **`www/battery-econ-card.js`** (`?v=1`, registered in `lovelace_resources`) — custom `Batteriøkonomi & slitage` card with inline click-to-expand Danish explanations on every icon/field (and conditional `Manuel slitagepris` slider)
 - **`www/help-entities-card.js`** (`?v=4`, registered in `lovelace_resources`) — reusable entities card with native `<ha-state-icon>`, reactive re-render, `max-width: 240px` dropdowns (prevents clipping of `"Charging with PV surplus"`), inline click-to-expand Danish explanations, and `type: ev_battery_status` pill/chip indicator (`● Låst` / `● Tilladt` / `● Manuelt fri` + `Skydækning` & `Spidslast-overskud`)
@@ -127,7 +140,17 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 - `sensor.elbil_mangler_energi`, `binary_sensor.ev_smart_charge_window`, `sensor.ev_smart_charge_plan`
 - **Smart EV Battery Cover Status:** `sensor.solproduktion_15m_snit` (`statistics`, 15-min mean `pv_power`), `binary_sensor.ev_sky_timeout` (`pv_power < 1000 W` for `10 min`), `binary_sensor.batteri_sky_daekning` (`Charging with PV surplus` + `PV15m >= 1400 W` + no cloud timeout), `binary_sensor.batteri_spidslast_overskud` (`free_ev_kwh > 0.05 kWh`), `binary_sensor.batteri_elbilsdaekning` (`batteri_sky_daekning && batteri_spidslast_overskud`)
 
-## Dashboard Layout (Danish, 5 Tabs)
+### Smart Dishwasher (Miele G7465)
+- **Helpers:** `input_boolean.dishwasher_smart_enabled` (persists across restarts; auto-turns `off` on `in_use`), `input_datetime.dishwasher_deadline`, `input_select.dishwasher_program_select` (`Auto` first, all 10 G7465 programs), `input_number.dishwasher_solar_surplus_w` (`500–4000 W`, step `100`)
+- **Sensors:**
+  - `binary_sensor.opvask_soloverskud` (`delay_on: 5 min`): counts solar surplus **before** battery charging — `max(0, (bat_chg_w - imp_w) + exp_w) >= limit_w` (ignores grid-to-battery forced charging; exposes `surplus_w`, `export_w`, `bat_charge_w`)
+  - `binary_sensor.opvask_ladevindue`: cheapest contiguous 15-min block before `dishwasher_deadline` (attributes: `plan_text`, `best_start_iso`)
+  - `sensor.opvask_varighed_min`: live `remaining_time` if `> 0`, else fallback duration map (`Auto: 199`, `ECO: 230`, `QuickPowerWash: 58`, etc.)
+  - `sensor.opvask_plan`: shows `Venter på sol (ca. HH:MM, backup HH:MM)` if Solcast forecasts `≥ limit_w` surplus for `≥ 30 min` before deadline, else cheapest price window
+  - `sensor.opvask_estimeret_forbrug` (`kWh`): reads `summary.dishwasher.est_kwh` from `sensor.battery_plan_status` (zero extra `command_line` overhead)
+- **Script:** `script.opvask_start_selected_program` (turns on with `continue_on_error: true` + `12 s` delay if `off`, then calls `miele.set_program`)
+
+## Dashboard Layout (Danish, 6 Tabs)
 1. **`Hjem` (3-col masonry):**
    - Col 1: Weather (`weather.forecast_hjem`, hourly 48h forecast) + weather `history-graph` + **`Solprognose`** (Solcast remaining/tomorrow) + **`Energiflow`** (`power-flow-card-plus` with live Solar, Grid, Battery+SOC, Home, and `BMW iX3`)
    - Col 2: `Dagens Nøgletal` (`Egetforbrug i dag`) + `Ladeplan` (shows duration **and** estimated cost, e.g. `Samlet: Husbatteri 15min/ 0,33kr BMW iX3 0t/ 0,00kr`; reads `sensor.battery_plan_status` + `binary_sensor.ev_smart_charge_window`) + `Hjemmebatteri` (single optimizer controls incl. `Plan-horisont` `48 timer` / `24 timer`)
@@ -135,7 +158,8 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
 2. **`Historie` (2-col sections):** Full-width **`Daglig økonomi (kr.)`** (`custom:daily-econ-card` with month selector, MTD accumulating legends, live today overlay) above 2×2 monthly charts (`Månedlig økonomi`, `Egetforbrug pr. måned`, `Prishistorik`, `Akkumuleret økonomi`). Consistent colors across all charts: **Import = rød (`#e74c3c`)**, **Eksport = grøn (`#27ae60`)**, **`Egetforbrug` = gul (`#f39c12`)**, **`Elbil omkostning` = blå (`#2980b9`)**.
 3. **`Batteri` (3-col sections):** Annual balance (with `15/02/25` expansion marker), efficiency over time (monthly raw + rolling 12m raw + rolling 12m marginal), SOH % & measured usable AC kWh, module history markdown, `custom:battery-econ-card` (`Batteriøkonomi & slitage` with click-to-expand inline explanations on every field)
 4. **`Elbil` (3-col sections):** BMW iX3 vehicle image + `Bilstatus`, `Ladeplan` + `Smart elbilsladning` (incl. `Hjemmebatteri til elbil` status chip box showing `● Låst` / `● Tilladt` / `● Manuelt fri` + `Skydækning` & `Spidslast-overskud`), `Elbil forbrug & omkostning` (full daily/monthly/yearly/total grid vs. solar split + solar value) + `Dæktryk` + `Sidste tur & klimatisering`
-5. **`Sensorer`:** Raw SMA, Solcast & Energi Data Service diagnostic sensors
+5. **`Opvask` (2-col sections):** `Smart opvask` (`custom:help-entities-card` with step-by-step 10-sec Danish guide, `Programvalg`, `Færdig senest`, `Planlagt vindue`, `Billigste vindue nu`, `Soloverskud nu`, `Soloverskud-grænse`) + `Kontrol (Miele G7465)` (`Strøm`, `Start valgt program nu`, `Start maskinens program`) | `Opvasker status` (status, program, phase, door, Mobile start, remaining time, finish, `Forventet forbrug`, rinse aid, salt, energy/water forecast; PowerDisk removed)
+6. **`Sensorer`:** Raw SMA, Solcast & Energi Data Service diagnostic sensors
 
 ## Live Automations (`automations.yaml`)
 1. **`Solcast: Controlled API Updates`** — every 3 h in daylight + 10 min before sunset.
@@ -145,9 +169,13 @@ To avoid freezing the DS218play on multi-year SQLite queries, all history, batte
    - Priority 2: Hold `0 W` on `hold` (save charge for higher-priced peaks).
    - Priority 3: Force-charge on `grid` (when `battery_grid_charge_enabled` is `on`), capped at `min(slider_w, 16000 - (grid_w - bat_chg_w))`.
    - Default: Release Modbus control (`40151 = 803`).
-4. **`Batteriplan: Opdater 48t optimeringsplan`** — runs `shell_command.run_battery_planner` every 15 min (`:XX:20`), on startup, and on cost/EV/slider changes.
+4. **`Batteriplan: Opdater 48t optimeringsplan`** — runs `shell_command.run_battery_planner` every 15 min (`:XX:20`), on startup, and on cost/EV/dishwasher/slider changes.
 5. **`El Historik` & `Batterisundhed` nightly jobs** — `03:15:00` (`update_el_historik.py`), `03:15:30` (`update_battery_health.py --soh ...` + `battery_planner.py --learn`).
 6. **`Elbil Mål-SOC` bidirectional sync** — keeps `input_number.ev_target_soc` and `input_text.ev_target_soc_input` in sync.
+7. **`Smart opvask` automations (no iPhone notifications):**
+   - `dishwasher_smart_start`: triggers on solar surplus, cheapest window, dishwasher ready states, and `/5` min backup check. Waits for sun if Solcast forecasts `≥ limit_w` surplus (`≥ 30 min`) before `dishwasher_deadline` (with deadline-backup `now + duration >= deadline`), otherwise uses cheapest contiguous price window. Presses `button.dishwasher_start` if already `waiting_to_start` with a live program, else calls `script.opvask_start_selected_program`.
+   - `dishwasher_auto_disarm`: turns `input_boolean.dishwasher_smart_enabled` **off** once `sensor.kokken_dishwasher` enters `in_use` / `running` (prevents empty restarts the next day).
+   - `dishwasher_log_completed_run`: waits `30 s` after `program_ended`, then calls `shell_command.log_dishwasher_run` to append to `data/dishwasher_history.jsonl` and update `data/dishwasher_profile.json`.
 
 ## Battery Efficiency Reference (Ennox 2023–2026)
 - **Pre `2025-02-15` (`7.68 kWh`, 3 modules):** `1,935.0 / 3,109.7 kWh` (**`62.2%`** raw, `252.0` cycles)

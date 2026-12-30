@@ -34,3 +34,38 @@ sma_battery_release_control:
         slave: 3
         address: 40151
         value: [0, 803]
+
+opvask_start_selected_program:
+  alias: "Opvask: Start valgt program (Miele G7465)"
+  description: >
+    Tænder opvaskemaskinen hvis den er slukket og starter det valgte program fra
+    input_select.dishwasher_program_select via miele.set_program.
+  mode: single
+  variables:
+    prog_map:
+      "ECO": 3
+      "Auto": 7
+      "Gentle": 10
+      "QuickPowerWash": 13
+      "Intensive": 1
+      "PowerWash": 44
+      "ExtraQuiet": 11
+      "SolarSave": 9
+      "Hygiene": 12
+      "Maintenance programme": 2
+    prog_id: "{{ prog_map.get(states('input_select.dishwasher_program_select'), 7) }}"
+  sequence:
+    - if:
+        - condition: state
+          entity_id: sensor.kokken_dishwasher
+          state: "off"
+      then:
+        - action: switch.turn_on
+          continue_on_error: true
+          target:
+            entity_id: switch.kokken_dishwasher_power
+        - delay: "00:00:12"
+    - action: miele.set_program
+      data:
+        device_id: 2bca3d9b3f2d699b9414e64d4970d61a
+        program_id: "{{ prog_id | int }}"

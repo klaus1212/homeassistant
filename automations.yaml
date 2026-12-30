@@ -256,6 +256,12 @@
         - input_number.battery_grid_charge_power_w
         - input_boolean.ev_smart_charging_enabled
         - binary_sensor.ev_smart_charge_window
+        - input_boolean.dishwasher_smart_enabled
+        - input_datetime.dishwasher_deadline
+        - input_select.dishwasher_program_select
+        - input_number.dishwasher_solar_surplus_w
+        - sensor.kokken_dishwasher_program
+        - sensor.kokken_dishwasher
   conditions:
     - condition: template
       value_template: "{{ (state_attr('sensor.vaerksted_energi_data_service', 'raw_today') or []) | length > 0 }}"
@@ -326,3 +332,110 @@
         entity_id: input_select.ev_charging_mode
       data:
         option: "{{ target_label }}"
+
+- id: dishwasher_smart_start
+  alias: "Smart opvask: Start på soloverskud (eller billigste vindue hvis ingen sol i prognosen)"
+  description: >
+    Venter på soloverskud når Solcast-prognosen forventer soloverskud >= grænsen
+    før Færdig senest (med deadline-backup så vasken altid bliver færdig i tide).
+    Hvis prognosen ikke forventer sol, startes i det billigste sammenhængende
+    elpris-vindue.
+  mode: single
+  triggers:
+    - trigger: state
+      entity_id:
+        - binary_sensor.opvask_ladevindue
+        - binary_sensor.opvask_soloverskud
+        - input_boolean.dishwasher_smart_enabled
+        - binary_sensor.kokken_dishwasher_mobile_start
+      to: "on"
+    - trigger: state
+      entity_id: binary_sensor.kokken_dishwasher_dor
+      to: "off"
+    - trigger: state
+      entity_id: sensor.kokken_dishwasher
+      to: "waiting_to_start"
+    - trigger: time_pattern
+      minutes: "/5"
+  conditions:
+    - condition: state
+      entity_id: input_boolean.dishwasher_smart_enabled
+      state: "on"
+    - condition: template
+      value_template: >
+        {{ states('sensor.kokken_dishwasher') in ['waiting_to_start', 'off', 'programmed'] }}
+    - condition: state
+      entity_id: binary_sensor.kokken_dishwasher_mobile_start
+      state: "on"
+    - condition: state
+      entity_id: binary_sensor.kokken_dishwasher_dor
+      state: "off"
+    - condition: template
+      value_template: >
+        {%- set sm = state_attr('sensor.battery_plan_status', 'summary') or {} %}
+        {%- set dw = sm.get('dishwasher') or {} %}
+        {%- set sol_expected = dw.get('solar_expected', false) %}
+        {%- set dl = as_datetime(states('input_datetime.dishwasher_deadline')) %}
+        {%- set dur = states('sensor.opvask_varighed_min') | int(199) %}
+        {%- set backup_due = (dl is not none) and (now() + timedelta(minutes=dur) >= (dl | as_local)) %}
+        {{ is_state('binary_sensor.opvask_soloverskud', 'on')
+           or backup_due
+           or ((not sol_expected) and is_state('binary_sensor.opvask_ladevindue', 'on')) }}
+  actions:
+    - choose:
+        - conditions:
+            - condition: state
+              entity_id: sensor.kokken_dishwasher
+              state: "waiting_to_start"
+            - condition: template
+              value_template: >
+                {{ has_value('sensor.kokken_dishwasher_program')
+                   and states('sensor.kokken_dishwasher_program') != 'no_program'
+                   and states('button.dishwasher_start') not in ['unavailable', 'unknown', 'none'] }}
+          sequence:
+            - action: button.press
+              target:
+                entity_id: button.dishwasher_start
+      default:
+        - action: script.opvask_start_selected_program
+
+- id: dishwasher_log_completed_run
+  alias: "Smart opvask: Log faktisk forbrug efter endt vask"
+  description: >
+    Logger energiforbrug, vandforbrug og varighed for hver afsluttet opvask i
+    data/dishwasher_history.jsonl og opdaterer gennemsnittet pr. program i
+    data/dishwasher_profile.json.
+  mode: single
+  triggers:
+    - trigger: state
+      entity_id: sensor.kokken_dishwasher
+      to: "program_ended"
+  actions:
+    - delay: "00:00:30"
+    - condition: template
+      value_template: >
+        {%- set kwh = states('sensor.kokken_dishwasher_energy_consumption') | float(-1) %}
+        {{ kwh >= 0.05 and kwh <= 5.0 }}
+    - action: shell_command.log_dishwasher_run
+
+- id: dishwasher_auto_disarm
+  alias: "Smart opvask: Slå automatisk Fra når vask starter"
+  description: >
+    Slår input_boolean.dishwasher_smart_enabled automatisk Fra så snart
+    opvaskemaskinen faktisk er gået i gang (in_use/running), så en tømt maskine
+    ikke starter af sig selv næste dag.
+  mode: single
+  triggers:
+    - trigger: state
+      entity_id: sensor.kokken_dishwasher
+      to:
+        - "in_use"
+        - "running"
+  conditions:
+    - condition: state
+      entity_id: input_boolean.dishwasher_smart_enabled
+      state: "on"
+  actions:
+    - action: input_boolean.turn_off
+      target:
+        entity_id: input_boolean.dishwasher_smart_enabled

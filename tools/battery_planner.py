@@ -31,6 +31,8 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 CONFIG_DIR = Path(__file__).resolve().parent.parent
 SOLCAST_PATH = CONFIG_DIR / "solcast_solar" / "solcast.json"
 PROFILE_PATH = CONFIG_DIR / "data" / "house_profile.json"
+DW_PROFILE_PATH = CONFIG_DIR / "data" / "dishwasher_profile.json"
+DW_HISTORY_PATH = CONFIG_DIR / "data" / "dishwasher_history.jsonl"
 HEALTH_PATH = CONFIG_DIR / "www" / "battery_health.json"
 OUT_PATH = CONFIG_DIR / "www" / "battery_plan.json"
 DB_PATH = CONFIG_DIR / "home-assistant_v2.db"
@@ -654,6 +656,102 @@ def build_slots(
     return slots
 
 
+def load_dishwasher_profile(path: Path = DW_PROFILE_PATH) -> Dict[str, Any]:
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {
+        "default_kwh": 1.2,
+        "programs": {
+            "Automatic": {"avg_kwh": 1.2, "runs": 0, "seed_kwh": 1.2},
+        },
+        "updated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def _norm_dw_program(program: str) -> str:
+    p = (program or "").strip().lower()
+    if p in ("auto", "automatic"):
+        return "automatic"
+    return p
+
+
+def lookup_dishwasher_est(profile: Dict[str, Any], program: str) -> Tuple[float, int]:
+    """Return (estimated_kwh, measured_runs) for program name (case-insensitive)."""
+    programs = profile.get("programs") or {}
+    prog_l = _norm_dw_program(program)
+    for name, info in programs.items():
+        if _norm_dw_program(name) == prog_l:
+            est = float(info.get("avg_kwh", profile.get("default_kwh", 1.2)))
+            runs = int(info.get("runs", 0))
+            return max(0.1, min(5.0, est)), runs
+    return float(profile.get("default_kwh", 1.2)), 0
+
+
+def log_dishwasher_run(
+    dw_payload: Dict[str, Any],
+    profile_path: Path = DW_PROFILE_PATH,
+    history_path: Path = DW_HISTORY_PATH,
+) -> Dict[str, Any]:
+    """Append a completed wash cycle to dishwasher_history.jsonl and update
+    the per-program average in dishwasher_profile.json.
+    """
+    kwh = float(dw_payload.get("kwh") or 0.0)
+    if kwh < 0.05 or kwh > 5.0:
+        raise ValueError(f"Dishwasher kWh out of valid range: {kwh}")
+
+    program = str(dw_payload.get("program") or "Unknown").strip() or "Unknown"
+    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _opt_float(val: Any) -> Optional[float]:
+        try:
+            f = float(val)
+            return round(f, 3) if math.isfinite(f) else None
+        except Exception:
+            return None
+
+    record = {
+        "ts": now_iso,
+        "program": program,
+        "kwh": round(kwh, 3),
+        "water_l": _opt_float(dw_payload.get("water_l")),
+        "duration_min": _opt_float(dw_payload.get("duration_min")),
+        "price_ore": _opt_float(dw_payload.get("price_ore")),
+        "energy_forecast_pct": _opt_float(dw_payload.get("energy_forecast_pct")),
+        "water_forecast_pct": _opt_float(dw_payload.get("water_forecast_pct")),
+    }
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    with history_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    profile = load_dishwasher_profile(profile_path)
+    programs = profile.setdefault("programs", {})
+    match_key = next((k for k in programs if _norm_dw_program(k) == _norm_dw_program(program)), program)
+    entry = programs.get(match_key) or {"avg_kwh": kwh, "runs": 0}
+    runs = int(entry.get("runs", 0))
+    old_avg = float(entry.get("avg_kwh", kwh))
+    if runs == 0:
+        new_avg = kwh
+    elif runs < 10:
+        new_avg = (old_avg * runs + kwh) / (runs + 1)
+    else:
+        new_avg = 0.8 * old_avg + 0.2 * kwh
+    entry["avg_kwh"] = round(new_avg, 3)
+    entry["runs"] = runs + 1
+    entry["last_kwh"] = round(kwh, 3)
+    entry["last_ts"] = now_iso
+    programs[match_key] = entry
+    profile["updated"] = now_iso
+
+    profile_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = profile_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(profile, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(profile_path)
+    return record
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="48h chronological home battery optimizer")
     parser.add_argument("--input-json", help="JSON payload string (from HA shell_command)")
@@ -662,8 +760,16 @@ def main() -> None:
     parser.add_argument("--profile-file", default=str(PROFILE_PATH))
     parser.add_argument("--output-file", default=str(OUT_PATH))
     parser.add_argument("--learn", action="store_true", help="Update house_profile.json from HA SQLite stats")
+    parser.add_argument("--log-dishwasher", action="store_true", help="Log a completed dishwasher cycle and update average")
+    parser.add_argument("--dw-json", help="JSON payload for --log-dishwasher")
     parser.add_argument("--print-summary", action="store_true")
     args = parser.parse_args()
+
+    if args.log_dishwasher:
+        raw_dw = args.dw_json if args.dw_json else sys.stdin.read()
+        rec = log_dishwasher_run(json.loads(raw_dw))
+        print(json.dumps(rec, ensure_ascii=False))
+        return
 
     profile_path = Path(args.profile_file)
     if args.learn:
@@ -708,6 +814,76 @@ def main() -> None:
     slots = build_slots(raw_prices, solcast_15m, profile)
     if not slots:
         raise ValueError("No valid price slots supplied")
+
+    # Apply planned Smart Opvask solar-forecast check & load reservation
+    dw_profile = load_dishwasher_profile(DW_PROFILE_PATH)
+    dw_in = payload.get("dishwasher") or {}
+    dw_prog = str(dw_in.get("program") or "Automatic").strip() or "Automatic"
+    dw_est_kwh, dw_runs = lookup_dishwasher_est(dw_profile, dw_prog)
+    dw_limit_w = float(dw_in.get("solar_limit_w") or 500.0)
+    dw_limit_kw = max(0.1, dw_limit_w / 1000.0)
+    dw_summary: Dict[str, Any] = {
+        "active": False,
+        "program": dw_prog,
+        "est_kwh": round(dw_est_kwh, 2),
+        "runs": dw_runs,
+        "solar_expected": False,
+        "solar_limit_w": int(round(dw_limit_w)),
+        "solar_peak_surplus_w": 0,
+        "solar_first_hhmm": "",
+        "backup_hhmm": "",
+    }
+    now_floor_ts = int(_floor_15(now_utc).timestamp())
+    dw_dur_min = int(dw_in.get("duration_min") or 0)
+    dw_dl_str = str(dw_in.get("deadline") or "").strip()
+    dw_dl_utc: Optional[dt.datetime] = None
+    if dw_dl_str:
+        try:
+            dw_dl_utc = _parse_iso_to_utc(dw_dl_str)
+            dw_dl_ts = int(dw_dl_utc.timestamp())
+            surplus_slots = 0
+            peak_surplus_kw = 0.0
+            first_surplus_slot: Optional[Dict[str, Any]] = None
+            for s in slots:
+                if now_floor_ts <= s["ts"] < dw_dl_ts:
+                    surp = max(0.0, s["pv_kw"] - s["house_kw"])
+                    if surp > peak_surplus_kw:
+                        peak_surplus_kw = surp
+                    if surp >= dw_limit_kw:
+                        surplus_slots += 1
+                        if first_surplus_slot is None:
+                            first_surplus_slot = s
+            dw_summary["solar_peak_surplus_w"] = int(round(peak_surplus_kw * 1000.0))
+            if surplus_slots >= 2 and first_surplus_slot is not None:
+                dw_summary["solar_expected"] = True
+                dw_summary["solar_first_hhmm"] = first_surplus_slot["dk_dt"].strftime("%H:%M")
+                dw_summary["solar_first_iso"] = first_surplus_slot["dk_dt"].isoformat()
+            if dw_dur_min > 0:
+                bk_dk = _utc_to_dk(dw_dl_utc - dt.timedelta(minutes=dw_dur_min))
+                dk_today = _utc_to_dk(now_utc).date()
+                dw_summary["backup_hhmm"] = bk_dk.strftime("%H:%M") if bk_dk.date() == dk_today else bk_dk.strftime("%d/%m %H:%M")
+        except Exception:
+            pass
+
+    reserve_start = dw_summary.get("solar_first_iso") if dw_summary["solar_expected"] else dw_in.get("start")
+    if dw_in.get("active") and reserve_start and dw_dur_min > 0:
+        try:
+            dw_start_ts = int(_floor_15(_parse_iso_to_utc(str(reserve_start))).timestamp())
+            dw_n_slots = max(1, int(math.ceil(dw_dur_min / 15.0)))
+            dw_end_ts = dw_start_ts + dw_n_slots * 900
+            extra_kw = dw_est_kwh / (dw_n_slots * SLOT_HOURS)
+            applied = 0
+            for s in slots:
+                if dw_start_ts <= s["ts"] < dw_end_ts:
+                    s["house_kw"] = s["house_kw"] + extra_kw
+                    applied += 1
+            if applied > 0:
+                dw_summary["active"] = True
+                dw_summary["start"] = str(reserve_start)
+                dw_summary["duration_min"] = dw_dur_min
+                dw_summary["slots_applied"] = applied
+        except Exception:
+            pass
 
     horizon_hours = 24 if int(payload.get("horizon_hours", 48)) <= 24 else 48
     if horizon_hours == 24:
@@ -756,6 +932,7 @@ def main() -> None:
         t_cur += dt.timedelta(minutes=15)
     plan["solcast_48h"] = solcast_48h
     plan["summary"]["solar_forecast_tomorrow_kwh"] = round(sol_tom_kwh, 2)
+    plan["summary"]["dishwasher"] = dw_summary
 
     out_path = Path(args.output_file)
     out_path.parent.mkdir(parents=True, exist_ok=True)
