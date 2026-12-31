@@ -61,6 +61,14 @@
     - trigger: numeric_state
       entity_id: sensor.sn_3012375391_battery_soc_total
       above: 99
+    - trigger: numeric_state
+      entity_id: sensor.sn_3012375391_metering_power_supplied
+      above: 150
+      for: "00:00:15"
+    - trigger: numeric_state
+      entity_id: sensor.sn_3012375391_metering_power_absorbed
+      above: 150
+      for: "00:00:15"
     - trigger: time_pattern
       minutes: /5
       id: refresh
@@ -95,10 +103,15 @@
               data:
                 watts: 0
         # Priority 2: Optimizer HOLD (blå: save stored charge for higher-priced peaks)
+        # ONLY lock at 0 W when the house is actually importing from grid (> 150 W),
+        # so unexpected real solar surplus always charges the battery instead of exporting!
         - conditions:
             - condition: state
               entity_id: sensor.battery_plan_status
               state: "hold"
+            - condition: numeric_state
+              entity_id: sensor.sn_3012375391_metering_power_absorbed
+              above: 150
           sequence:
             - action: script.sma_battery_set_power
               data:
@@ -126,11 +139,23 @@
                   {%- set safe_w = [0, [slider_w, max_grid_w - house_w] | min] | max | int %}
                   {{ -safe_w if safe_w >= 500 else 0 }}
       default:
-        # Only release Modbus control on actual state transitions, not every 5-min refresh
-        - condition: not
+        # Release Modbus control on actual state transitions, or on refresh if real
+        # solar export (> 150 W) breaks through a 'hold' slot (zero ping-pong when
+        # SMA absorbs solar and both import/export drop to ~0 W).
+        - condition: or
           conditions:
-            - condition: trigger
-              id: refresh
+            - condition: not
+              conditions:
+                - condition: trigger
+                  id: refresh
+            - condition: and
+              conditions:
+                - condition: state
+                  entity_id: sensor.battery_plan_status
+                  state: "hold"
+                - condition: numeric_state
+                  entity_id: sensor.sn_3012375391_metering_power_supplied
+                  above: 150
         - action: script.sma_battery_release_control
 
 - id: ev_smart_charging
