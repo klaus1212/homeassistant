@@ -69,6 +69,10 @@
       entity_id: sensor.sn_3012375391_metering_power_absorbed
       above: 150
       for: "00:00:15"
+    - trigger: numeric_state
+      entity_id: sensor.sn_3012375391_battery_power_discharge_total
+      above: 150
+      for: "00:00:15"
     - trigger: time_pattern
       minutes: /5
       id: refresh
@@ -103,15 +107,21 @@
               data:
                 watts: 0
         # Priority 2: Optimizer HOLD (blå: save stored charge for higher-priced peaks)
-        # ONLY lock at 0 W when the house is actually importing from grid (> 150 W),
-        # so unexpected real solar surplus always charges the battery instead of exporting!
+        # Lock at 0 W when the house is importing (> 150 W) OR when SMA has started
+        # discharging (> 150 W) after solar dropped — while still letting unexpected
+        # real solar surplus charge the battery with zero ping-pong!
         - conditions:
             - condition: state
               entity_id: sensor.battery_plan_status
               state: "hold"
-            - condition: numeric_state
-              entity_id: sensor.sn_3012375391_metering_power_absorbed
-              above: 150
+            - condition: or
+              conditions:
+                - condition: numeric_state
+                  entity_id: sensor.sn_3012375391_metering_power_absorbed
+                  above: 150
+                - condition: numeric_state
+                  entity_id: sensor.sn_3012375391_battery_power_discharge_total
+                  above: 150
           sequence:
             - action: script.sma_battery_set_power
               data:
