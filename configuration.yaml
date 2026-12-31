@@ -1635,6 +1635,14 @@ shell_command:
         "est_kwh": states("sensor.vask_estimeret_forbrug") | float(0.75),
         "program": states("select.bryggers_vaskemaskine_aeg_program") if has_value("select.bryggers_vaskemaskine_aeg_program") else "cotton"
       },
+      "live": {
+        "pv_w": states("sensor.sn_3012375391_pv_power") | float(0),
+        "bat_chg_w": states("sensor.sn_3012375391_battery_power_charge_total") | float(0),
+        "bat_dis_w": states("sensor.sn_3012375391_battery_power_discharge_total") | float(0),
+        "imp_w": states("sensor.sn_3012375391_metering_power_absorbed") | float(0),
+        "exp_w": states("sensor.sn_3012375391_metering_power_supplied") | float(0),
+        "ev_w": states("sensor.smaev_3023614148_charging_station_power") | float(0)
+      },
       "prices": ns.p
     } | to_json }}'
 

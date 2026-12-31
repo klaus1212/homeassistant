@@ -33,6 +33,7 @@ SOLCAST_PATH = CONFIG_DIR / "solcast_solar" / "solcast.json"
 PROFILE_PATH = CONFIG_DIR / "data" / "house_profile.json"
 DW_PROFILE_PATH = CONFIG_DIR / "data" / "dishwasher_profile.json"
 DW_HISTORY_PATH = CONFIG_DIR / "data" / "dishwasher_history.jsonl"
+EVAL_HISTORY_PATH = CONFIG_DIR / "data" / "battery_eval.jsonl"
 HEALTH_PATH = CONFIG_DIR / "www" / "battery_health.json"
 OUT_PATH = CONFIG_DIR / "www" / "battery_plan.json"
 DB_PATH = CONFIG_DIR / "home-assistant_v2.db"
@@ -1009,6 +1010,62 @@ def main() -> None:
     tmp = out_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(plan, separators=(",", ":")), encoding="utf-8")
     tmp.replace(out_path)
+
+    # Append compact 15-min planned-vs-actual snapshot for long-term evaluation
+    try:
+        dk_now = _utc_to_dk(_floor_15(now_utc))
+        slot_lbl = dk_now.strftime("%d/%m %H:%M")
+        # Deduplicate inside the same 15-min slot (slider changes etc.)
+        last_slot = ""
+        if EVAL_HISTORY_PATH.exists():
+            with EVAL_HISTORY_PATH.open("rb") as fh:
+                fh.seek(0, 2)
+                sz = fh.tell()
+                fh.seek(max(0, sz - 512))
+                tail = fh.read().decode("utf-8", errors="ignore").strip().splitlines()
+                if tail:
+                    try:
+                        last_slot = str(json.loads(tail[-1]).get("slot") or "")
+                    except Exception:
+                        last_slot = ""
+        if slot_lbl != last_slot:
+            active_s = next((x for x in plan["slots"] if x["l"] == slot_lbl), None)
+            live_in = payload.get("live") or {}
+            def _opt_int(k: str) -> Optional[int]:
+                v = live_in.get(k)
+                try:
+                    return int(round(float(v))) if v is not None else None
+                except Exception:
+                    return None
+            rec = {
+                "ts": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "slot": slot_lbl,
+                "mode": plan["active_mode"],
+                "reason": plan["active_reason"],
+                "plan_kw": plan["active_kw"],
+                "soc": plan["summary"]["current_soc_pct"],
+                "min_soc": plan["summary"]["min_soc_pct"],
+                "price_ore": active_s["p"] if active_s else None,
+                "fc_pv_kw": active_s["pv"] if active_s else None,
+                "fc_load_kw": active_s["load"] if active_s else None,
+                "live_pv_w": _opt_int("pv_w"),
+                "live_bat_chg_w": _opt_int("bat_chg_w"),
+                "live_bat_dis_w": _opt_int("bat_dis_w"),
+                "live_imp_w": _opt_int("imp_w"),
+                "live_exp_w": _opt_int("exp_w"),
+                "live_ev_w": _opt_int("ev_w"),
+                "wear_ore": plan["summary"]["wear_cost_ore"],
+                "eta_rt": plan["summary"]["eta_rt"],
+                "grid_chg_on": plan["summary"]["allow_grid_charge"],
+                "pred_arb_dkk": plan["summary"]["net_arbitrage_dkk"],
+                "dw_on": bool(dw_summary.get("active", False)),
+                "ws_on": bool(ws_summary.get("active", False)),
+            }
+            EVAL_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+            with EVAL_HISTORY_PATH.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
+    except Exception:
+        pass
 
     if args.print_summary:
         print(json.dumps({
