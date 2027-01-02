@@ -247,10 +247,11 @@ template:
                 {%- set ns.slots = ns.slots + [{'start': dt.isoformat(), 'price': entry.price | float(9999)}] %}
               {%- endif %}
             {%- endfor %}
-            {%- set power_kw = states('input_number.ev_charge_power_kw') | float(11) %}
+            {%- set power_kw = [states('input_number.ev_charge_power_kw') | float(11), 15.4] | min %}
+            {%- set ev_eff = (states('sensor.elbil_ladeeffektivitet') | float(89)) / 100.0 %}
             {%- set cap_kwh = states('sensor.vaerksted_ix3_50_xdrive_battery_hv_max_size') | float(108.96) %}
             {%- set target_soc = states('input_number.ev_target_soc') | float(80) %}
-            {%- set req_kwh = [0, ((target_soc - cur_soc) / 100.0) * cap_kwh] | max %}
+            {%- set req_kwh = [0, ((target_soc - cur_soc) / 100.0) * cap_kwh / ev_eff] | max %}
             {%- set slots_needed = (((req_kwh / power_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if (power_kw > 0 and req_kwh > 0) else 0 %}
             {%- if slots_needed > 0 and (ns.slots | length) > 0 %}
               {%- set cheapest = (ns.slots | sort(attribute='price'))[:slots_needed] | map(attribute='start') | list %}
@@ -282,10 +283,11 @@ template:
                   {%- set ns.slots = ns.slots + [{'start': dt.isoformat(), 'label': dt.strftime('%d/%m %H:%M'), 'price': entry.price | float(9999)}] %}
                 {%- endif %}
               {%- endfor %}
-              {%- set power_kw = states('input_number.ev_charge_power_kw') | float(11) %}
+              {%- set power_kw = [states('input_number.ev_charge_power_kw') | float(11), 15.4] | min %}
+              {%- set ev_eff = (states('sensor.elbil_ladeeffektivitet') | float(89)) / 100.0 %}
               {%- set cap_kwh = states('sensor.vaerksted_ix3_50_xdrive_battery_hv_max_size') | float(108.96) %}
               {%- set target_soc = states('input_number.ev_target_soc') | float(80) %}
-              {%- set req_kwh = [0, ((target_soc - cur_soc) / 100.0) * cap_kwh] | max %}
+              {%- set req_kwh = [0, ((target_soc - cur_soc) / 100.0) * cap_kwh / ev_eff] | max %}
               {%- set slots_needed = (((req_kwh / power_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if (power_kw > 0 and req_kwh > 0) else 0 %}
               {%- if slots_needed > 0 and (ns.slots | length) > 0 %}
                 {%- set picked = (ns.slots | sort(attribute='price'))[:slots_needed] | sort(attribute='start') %}
@@ -315,22 +317,24 @@ template:
             {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
             {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
             {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
-            {%- set power_kw = states('input_number.ev_charge_power_kw') | float(11) %}
+            {%- set power_kw = [states('input_number.ev_charge_power_kw') | float(11), 15.4] | min %}
+            {%- set ev_eff = (states('sensor.elbil_ladeeffektivitet') | float(89)) / 100.0 %}
             {%- set cur_soc = states('sensor.vaerksted_ix3_50_xdrive_battery_ev_state_of_charge') | float(none) %}
             {%- set cap_kwh = states('sensor.vaerksted_ix3_50_xdrive_battery_hv_max_size') | float(108.96) %}
             {%- set target_soc = states('input_number.ev_target_soc') | float(80) %}
-            {%- set req_kwh = ([0, ((target_soc - cur_soc) / 100.0) * cap_kwh] | max) if cur_soc is not none else 0 %}
+            {%- set req_kwh = ([0, ((target_soc - cur_soc) / 100.0) * cap_kwh / ev_eff] | max) if cur_soc is not none else 0 %}
             {{ (((req_kwh / power_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if (power_kw > 0 and req_kwh > 0) else 0 }}
           hours_needed: >
             {%- set eds = 'sensor.vaerksted_energi_data_service' %}
             {%- set raw_today = state_attr(eds, 'raw_today') or [] %}
             {%- set raw_tomorrow = state_attr(eds, 'raw_tomorrow') or [] %}
             {%- set slot_mins = 15 if (raw_today | length) > 25 or (raw_tomorrow | length) > 25 else 60 %}
-            {%- set power_kw = states('input_number.ev_charge_power_kw') | float(11) %}
+            {%- set power_kw = [states('input_number.ev_charge_power_kw') | float(11), 15.4] | min %}
+            {%- set ev_eff = (states('sensor.elbil_ladeeffektivitet') | float(89)) / 100.0 %}
             {%- set cur_soc = states('sensor.vaerksted_ix3_50_xdrive_battery_ev_state_of_charge') | float(none) %}
             {%- set cap_kwh = states('sensor.vaerksted_ix3_50_xdrive_battery_hv_max_size') | float(108.96) %}
             {%- set target_soc = states('input_number.ev_target_soc') | float(80) %}
-            {%- set req_kwh = ([0, ((target_soc - cur_soc) / 100.0) * cap_kwh] | max) if cur_soc is not none else 0 %}
+            {%- set req_kwh = ([0, ((target_soc - cur_soc) / 100.0) * cap_kwh / ev_eff] | max) if cur_soc is not none else 0 %}
             {%- set slots_needed = (((req_kwh / power_kw) * (60 / slot_mins)) | round(6) | round(0, 'ceil') | int) if (power_kw > 0 and req_kwh > 0) else 0 %}
             {{ ((slots_needed * slot_mins) / 60.0) | round(2) }}
 
@@ -848,6 +852,14 @@ template:
           {%- set cap_kwh = states('sensor.vaerksted_ix3_50_xdrive_battery_hv_max_size') | float(108.96) %}
           {%- set target_soc = states('input_number.ev_target_soc') | float(80) %}
           {{ ([0, ((target_soc - cur_soc) / 100.0) * cap_kwh] | max) | round(1) }}
+
+      - name: "Elbil Ladeeffektivitet"
+        unique_id: ev_charge_efficiency_pct
+        unit_of_measurement: "%"
+        icon: mdi:percent
+        state: >
+          {%- set sm = state_attr('sensor.battery_plan_status', 'summary') or {} %}
+          {{ sm.get('ev_eff_pct', 89.0) | float(89.0) | round(1) }}
 
       - name: "Elbil Total Energi"
         unique_id: ev_charger_total_energy_kwh
@@ -1606,9 +1618,34 @@ shell_command:
       "energy_forecast_pct": states("sensor.kokken_dishwasher_energy_forecast") | float(none),
       "water_forecast_pct": states("sensor.kokken_dishwasher_water_forecast") | float(none)
     } | to_json }}'
+  log_washer_run: >-
+    /bin/python3 /volume1/@appdata/homeassistant/config/tools/battery_planner.py
+    --log-washer --ws-json '{{ {
+      "program": states("select.bryggers_vaskemaskine_aeg_program") if has_value("select.bryggers_vaskemaskine_aeg_program") else "unknown",
+      "temperature": states("select.bryggers_vaskemaskine_aeg_temperature") if has_value("select.bryggers_vaskemaskine_aeg_temperature") else "unknown",
+      "est_kwh": states("sensor.vask_estimeret_forbrug") | float(0.75),
+      "duration_min": states("sensor.vask_varighed_min") | float(160),
+      "price_ore": states("sensor.vaerksted_energi_data_service") | float(none)
+    } | to_json }}'
+  mark_ev_start: >-
+    /bin/python3 /volume1/@appdata/homeassistant/config/tools/battery_planner.py
+    --mark-ev-start --ev-json '{{ {
+      "soc": states("sensor.vaerksted_ix3_50_xdrive_battery_ev_state_of_charge") | float(0),
+      "session_kwh": (states("sensor.smaev_3023614148_charging_session_energy") | float(0)) / 1000.0,
+      "temp_c": state_attr("weather.forecast_hjem", "temperature") | float(5.0),
+      "precond": states("sensor.vaerksted_ix3_50_xdrive_battery_ev_preconditioning_state") if has_value("sensor.vaerksted_ix3_50_xdrive_battery_ev_preconditioning_state") else "off"
+    } | to_json }}'
+  log_ev_session: >-
+    /bin/python3 /volume1/@appdata/homeassistant/config/tools/battery_planner.py
+    --log-ev-session --ev-json '{{ {
+      "end_soc": states("sensor.vaerksted_ix3_50_xdrive_battery_ev_state_of_charge") | float(0),
+      "hv_max_kwh": states("sensor.vaerksted_ix3_50_xdrive_battery_hv_max_size") | float(108.9),
+      "session_kwh": (states("sensor.smaev_3023614148_charging_session_energy") | float(0)) / 1000.0,
+      "temp_c": state_attr("weather.forecast_hjem", "temperature") | float(5.0)
+    } | to_json }}'
   run_battery_planner: >-
     /bin/python3 /volume1/@appdata/homeassistant/config/tools/battery_planner.py
-    --input-json '{%- set raw = (state_attr("sensor.vaerksted_energi_data_service", "raw_today") or []) + (state_attr("sensor.vaerksted_energi_data_service", "raw_tomorrow") or []) -%}{%- set ns = namespace(p=[]) -%}{%- for e in raw -%}{%- set ns.p = ns.p + [{"h": (e.hour | string), "p": (e.price | float(0) | round(2))}] -%}{%- endfor -%}{{ {
+    --input-json '{%- set raw = (state_attr("sensor.vaerksted_energi_data_service", "raw_today") or []) + (state_attr("sensor.vaerksted_energi_data_service", "raw_tomorrow") or []) -%}{%- set ns = namespace(p=[]) -%}{%- for e in raw -%}{%- set ns.p = ns.p + [{"h": (e.hour | string), "p": (e.price | float(0) | round(2))}] -%}{%- endfor -%}{%- set dw_smart = is_state("input_boolean.dishwasher_smart_enabled", "on") and (states("sensor.kokken_dishwasher") in ["waiting_to_start", "off", "programmed"]) and ((state_attr("binary_sensor.opvask_ladevindue", "best_start_iso") or "") != "") -%}{%- set dw_running = is_state("sensor.kokken_dishwasher", "in_use") -%}{%- set dw_timer = (not dw_smart) and (states("sensor.kokken_dishwasher") in ["waiting_to_start", "programmed"]) and has_value("sensor.kokken_dishwasher_start") -%}{%- set dw_manual = dw_running or dw_timer -%}{%- set dw_manual_start = states("sensor.kokken_dishwasher_start") if has_value("sensor.kokken_dishwasher_start") else (now().isoformat() if dw_running else "") -%}{%- set ws_smart = is_state("input_boolean.washer_smart_enabled", "on") and (states("sensor.bryggers_vaskemaskine_aeg_appliance_state") in ["ready_to_start", "idle", "delayed_start", "paused", "off"]) and ((state_attr("binary_sensor.vask_ladevindue", "best_start_iso") or "") != "") -%}{%- set ws_running = is_state("sensor.bryggers_vaskemaskine_aeg_appliance_state", "running") -%}{%- set ws_timer = (not ws_smart) and (states("sensor.bryggers_vaskemaskine_aeg_appliance_state") in ["delayed_start", "ready_to_start"]) and has_value("sensor.vaskemaskine_aeg_start_at") -%}{%- set ws_manual = ws_running or ws_timer -%}{%- set ws_manual_start = states("sensor.vaskemaskine_aeg_start_at") if has_value("sensor.vaskemaskine_aeg_start_at") else (now().isoformat() if ws_running else "") -%}{{ {
       "now": now().isoformat(),
       "soc": states("sensor.sn_3012375391_battery_soc_total") | float(25),
       "min_soc": states("sensor.batteri_backup_reserve_soc") | float(25),
@@ -1617,18 +1654,22 @@ shell_command:
       "wear_cost_ore": states("sensor.batteri_aktiv_slitagepris") | float(117.8),
       "horizon_hours": 24 if is_state("input_select.battery_forecast_horizon", "24 timer") else 48,
       "allow_grid_charge": is_state("input_boolean.battery_grid_charge_enabled", "on"),
+      "outdoor_temp_c": state_attr("weather.forecast_hjem", "temperature") | float(5.0),
+      "ev_max_kw": states("input_number.ev_charge_power_kw") | float(15.4),
       "ev_reserved": (state_attr("binary_sensor.ev_smart_charge_window", "planned_hours") or []) if is_state("input_boolean.ev_smart_charging_enabled", "on") else [],
       "dishwasher": {
-        "active": is_state("input_boolean.dishwasher_smart_enabled", "on") and (states("sensor.kokken_dishwasher") in ["waiting_to_start", "off", "programmed"]) and ((state_attr("binary_sensor.opvask_ladevindue", "best_start_iso") or "") != ""),
-        "start": state_attr("binary_sensor.opvask_ladevindue", "best_start_iso") or "",
+        "active": dw_smart or dw_manual,
+        "source": "smart" if dw_smart else ("manual" if dw_manual else "none"),
+        "start": (state_attr("binary_sensor.opvask_ladevindue", "best_start_iso") or "") if dw_smart else dw_manual_start,
         "deadline": states("input_datetime.dishwasher_deadline") if has_value("input_datetime.dishwasher_deadline") else "",
         "solar_limit_w": states("input_number.dishwasher_solar_surplus_w") | int(500),
         "duration_min": states("sensor.opvask_varighed_min") | int(199),
         "program": states("sensor.kokken_dishwasher_program") if (has_value("sensor.kokken_dishwasher_program") and states("sensor.kokken_dishwasher_program") != "no_program") else states("input_select.dishwasher_program_select")
       },
       "washer": {
-        "active": is_state("input_boolean.washer_smart_enabled", "on") and (states("sensor.bryggers_vaskemaskine_aeg_appliance_state") in ["ready_to_start", "idle", "delayed_start", "paused", "off"]) and ((state_attr("binary_sensor.vask_ladevindue", "best_start_iso") or "") != ""),
-        "start": state_attr("binary_sensor.vask_ladevindue", "best_start_iso") or "",
+        "active": ws_smart or ws_manual,
+        "source": "smart" if ws_smart else ("manual" if ws_manual else "none"),
+        "start": (state_attr("binary_sensor.vask_ladevindue", "best_start_iso") or "") if ws_smart else ws_manual_start,
         "deadline": states("input_datetime.washer_deadline") if has_value("input_datetime.washer_deadline") else "",
         "solar_limit_w": states("input_number.washer_solar_surplus_w") | int(500),
         "duration_min": states("sensor.vask_varighed_min") | int(180),

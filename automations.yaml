@@ -174,6 +174,8 @@
     Uses Energi Data Service raw_today/raw_tomorrow import prices to charge the
     EVC22-3AC-20 (boost_charging) during the cheapest hours before EV Departure
     Deadline, and falls back to optimized_charging (PV surplus) outside the window.
+    Includes mid-slot lock so live BMW SOC updates never abort an active 15-min
+    slot early unless the target SOC is actually reached.
   mode: single
   triggers:
     - trigger: state
@@ -182,6 +184,9 @@
         - input_boolean.ev_smart_charging_enabled
     - trigger: state
       entity_id: sensor.smaev_3023614148_charging_session_status
+    - trigger: time_pattern
+      minutes: /15
+      seconds: 2
   conditions:
     - condition: state
       entity_id: input_boolean.ev_smart_charging_enabled
@@ -206,6 +211,18 @@
                 entity_id: select.smaev_3023614148_operating_mode_of_charge_session
               data:
                 option: boost_charging
+        # Mid-slot lock: keep boost_charging until next :00/:15/:30/:45 boundary
+        # unless target SOC has already been reached!
+        - conditions:
+            - condition: state
+              entity_id: select.smaev_3023614148_operating_mode_of_charge_session
+              state: "boost_charging"
+            - condition: template
+              value_template: >
+                {%- set cur = states('sensor.vaerksted_ix3_50_xdrive_battery_ev_state_of_charge') | float(0) %}
+                {%- set tgt = states('input_number.ev_target_soc') | float(80) %}
+                {{ (now().minute not in [0, 15, 30, 45]) and (cur < tgt) }}
+          sequence: []
       default:
         - action: select.select_option
           target:
@@ -560,3 +577,45 @@
     - action: input_boolean.turn_off
       target:
         entity_id: input_boolean.washer_smart_enabled
+
+- id: washer_log_completed_run
+  alias: "Smart vask: Log afsluttet vask til historik"
+  description: >
+    Logger afsluttede AEG-vaske i data/washer_history.jsonl (med temperatur-
+    estimeret kWh), så Basishus-profilen ikke dobbelt-tæller vaskemaskinen.
+  mode: single
+  triggers:
+    - trigger: state
+      entity_id: sensor.bryggers_vaskemaskine_aeg_appliance_state
+      to: "end_of_cycle"
+  actions:
+    - action: shell_command.log_washer_run
+
+- id: ev_log_charge_start
+  alias: "Elbil Effektivitet: Registrer ladestart"
+  description: Gemmer start-SOC og udetemperatur ved opstart af elbilsladning.
+  mode: single
+  triggers:
+    - trigger: numeric_state
+      entity_id: sensor.smaev_3023614148_charging_station_power
+      above: 500
+      for: "00:00:30"
+  actions:
+    - action: shell_command.mark_ev_start
+
+- id: ev_log_charge_end
+  alias: "Elbil Effektivitet: Log afsluttet ladesession"
+  description: >
+    Beregner og gemmer reel AC->DC virkningsgrad i data/ev_charge_history.jsonl
+    og opdaterer temperaturbåndene i data/ev_charge_profile.json.
+  mode: single
+  triggers:
+    - trigger: numeric_state
+      entity_id: sensor.smaev_3023614148_charging_station_power
+      below: 100
+      for: "00:05:00"
+  conditions:
+    - condition: template
+      value_template: "{{ (states('sensor.smaev_3023614148_charging_session_energy') | float(0)) >= 5000 }}"
+  actions:
+    - action: shell_command.log_ev_session

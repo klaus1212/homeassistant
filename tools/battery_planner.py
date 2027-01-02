@@ -33,6 +33,9 @@ SOLCAST_PATH = CONFIG_DIR / "solcast_solar" / "solcast.json"
 PROFILE_PATH = CONFIG_DIR / "data" / "house_profile.json"
 DW_PROFILE_PATH = CONFIG_DIR / "data" / "dishwasher_profile.json"
 DW_HISTORY_PATH = CONFIG_DIR / "data" / "dishwasher_history.jsonl"
+WS_HISTORY_PATH = CONFIG_DIR / "data" / "washer_history.jsonl"
+EV_HISTORY_PATH = CONFIG_DIR / "data" / "ev_charge_history.jsonl"
+EV_PROFILE_PATH = CONFIG_DIR / "data" / "ev_charge_profile.json"
 EVAL_HISTORY_PATH = CONFIG_DIR / "data" / "battery_eval.jsonl"
 HEALTH_PATH = CONFIG_DIR / "www" / "battery_health.json"
 OUT_PATH = CONFIG_DIR / "www" / "battery_plan.json"
@@ -569,6 +572,40 @@ def learn_from_ha_db(profile_path: Path = PROFILE_PATH, db_path: Path = DB_PATH,
     finally:
         db.close()
 
+    # Distribute logged dishwasher & washer runs into exact hourly buckets so
+    # house_profile.json learns a pure "Basishus" curve without double-counting.
+    def read_jsonl_hourly_kwh(jsonl_path: Path, default_dur_min: float) -> Dict[int, float]:
+        out: Dict[int, float] = {}
+        if not jsonl_path.exists():
+            return out
+        for line in jsonl_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+                kwh = float(rec.get("kwh") or rec.get("est_kwh") or 0.0)
+                if kwh <= 0.0:
+                    continue
+                end_dt = _parse_iso_to_utc(str(rec["ts"]))
+                dur_min = float(rec.get("duration_min") or default_dur_min)
+                dur_min = max(10.0, min(600.0, dur_min))
+                start_ts = end_dt.timestamp() - dur_min * 60.0
+                end_ts = end_dt.timestamp()
+                h_cur = int(start_ts // 3600) * 3600
+                total_s = end_ts - start_ts
+                while h_cur < end_ts:
+                    ov = max(0.0, min(end_ts, h_cur + 3600.0) - max(start_ts, float(h_cur)))
+                    if ov > 0.0:
+                        out[h_cur] = out.get(h_cur, 0.0) + kwh * (ov / total_s)
+                    h_cur += 3600
+            except Exception:
+                continue
+        return out
+
+    dw_hourly_kwh = read_jsonl_hourly_kwh(DW_HISTORY_PATH, 195.0)
+    ws_hourly_kwh = read_jsonl_hourly_kwh(WS_HISTORY_PATH, 160.0)
+
     buckets: Dict[str, List[List[float]]] = {
         "weekday_winter_kw": [[] for _ in range(24)],
         "weekend_winter_kw": [[] for _ in range(24)],
@@ -579,8 +616,9 @@ def learn_from_ha_db(profile_path: Path = PROFILE_PATH, db_path: Path = DB_PATH,
     for ts, imp in grid_imp.items():
         if ts not in grid_exp or ts not in pv_gen:
             continue
-        house = imp - grid_exp[ts] + pv_gen[ts] - bat_chg.get(ts, 0.0) + bat_dis.get(ts, 0.0) - ev_kwh.get(ts, 0.0)
-        # Filter invalid/negative or unlogged EV spike hours (> 4.5 kWh/h non-EV? still keep normal cooking)
+        app_kwh = dw_hourly_kwh.get(ts, 0.0) + ws_hourly_kwh.get(ts, 0.0)
+        house = imp - grid_exp[ts] + pv_gen[ts] - bat_chg.get(ts, 0.0) + bat_dis.get(ts, 0.0) - ev_kwh.get(ts, 0.0) - app_kwh
+        # Filter invalid/negative or unlogged EV spike hours
         if house < 0.05 or house > 6.0:
             continue
         dk = _utc_to_dk(dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc))
@@ -753,6 +791,146 @@ def log_dishwasher_run(
     return record
 
 
+def load_ev_profile(path: Path = EV_PROFILE_PATH) -> Dict[str, Any]:
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {
+        "bands": {
+            "cold": {"label": "<0°C", "eff": 0.86, "runs": 0},
+            "cool": {"label": "0-8°C", "eff": 0.89, "runs": 0},
+            "mild": {"label": ">8°C", "eff": 0.92, "runs": 0},
+        },
+        "pending_session": None,
+        "updated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def _ev_temp_band(temp_c: float) -> str:
+    if temp_c < 0.0:
+        return "cold"
+    if temp_c <= 8.0:
+        return "cool"
+    return "mild"
+
+
+def get_ev_efficiency(profile: Dict[str, Any], temp_c: float) -> float:
+    band = _ev_temp_band(temp_c)
+    b = (profile.get("bands") or {}).get(band) or {}
+    default_eff = 0.86 if band == "cold" else (0.89 if band == "cool" else 0.92)
+    eff = float(b.get("eff", default_eff))
+    return max(0.75, min(0.96, eff))
+
+
+def log_washer_run(
+    ws_payload: Dict[str, Any],
+    history_path: Path = WS_HISTORY_PATH,
+) -> Dict[str, Any]:
+    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    def _opt_float(val: Any) -> Optional[float]:
+        try:
+            f = float(val)
+            return round(f, 3) if math.isfinite(f) else None
+        except Exception:
+            return None
+    record = {
+        "ts": now_iso,
+        "program": str(ws_payload.get("program") or "unknown").strip(),
+        "temperature": str(ws_payload.get("temperature") or "unknown").strip(),
+        "est_kwh": _opt_float(ws_payload.get("est_kwh")) or 0.75,
+        "duration_min": _opt_float(ws_payload.get("duration_min")) or 160.0,
+        "price_ore": _opt_float(ws_payload.get("price_ore")),
+    }
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    with history_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return record
+
+
+def mark_ev_start(
+    ev_payload: Dict[str, Any],
+    profile_path: Path = EV_PROFILE_PATH,
+) -> Dict[str, Any]:
+    profile = load_ev_profile(profile_path)
+    # Keep existing pending_session across brief multi-slot price pauses
+    if profile.get("pending_session"):
+        return profile["pending_session"]
+    soc = float(ev_payload.get("soc") or 0.0)
+    if soc <= 0.0 or soc >= 100.0:
+        return profile
+    pending = {
+        "start_ts": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "start_soc": round(soc, 1),
+        "start_kwh": round(float(ev_payload.get("session_kwh") or 0.0), 3),
+        "temp_c": round(float(ev_payload.get("temp_c") or 5.0), 1),
+        "precond": str(ev_payload.get("precond") or "off"),
+    }
+    profile["pending_session"] = pending
+    profile_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = profile_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(profile, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(profile_path)
+    return pending
+
+
+def log_ev_session(
+    ev_payload: Dict[str, Any],
+    profile_path: Path = EV_PROFILE_PATH,
+    history_path: Path = EV_HISTORY_PATH,
+) -> Optional[Dict[str, Any]]:
+    profile = load_ev_profile(profile_path)
+    pending = profile.get("pending_session")
+    if not pending:
+        return None
+    raw_session_kwh = float(ev_payload.get("session_kwh") or 0.0)
+    start_kwh = float(pending.get("start_kwh") or 0.0)
+    session_kwh = (raw_session_kwh - start_kwh) if raw_session_kwh >= start_kwh else raw_session_kwh
+    end_soc = float(ev_payload.get("end_soc") or 0.0)
+    hv_max = float(ev_payload.get("hv_max_kwh") or 108.9)
+    start_soc = float(pending.get("start_soc") or 0.0)
+    dsoc = end_soc - start_soc
+    profile["pending_session"] = None
+    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rec: Optional[Dict[str, Any]] = None
+    # Only record clean meaningful sessions (>= 5 kWh and >= 4% SOC gain)
+    if session_kwh >= 5.0 and dsoc >= 4.0:
+        net_kwh = (dsoc / 100.0) * hv_max
+        eff = net_kwh / session_kwh
+        temp_c = float(ev_payload.get("temp_c") if ev_payload.get("temp_c") is not None else pending.get("temp_c", 5.0))
+        if 0.72 <= eff <= 0.99:
+            band = _ev_temp_band(temp_c)
+            b = profile.setdefault("bands", {}).setdefault(band, {"eff": 0.89, "runs": 0})
+            runs = int(b.get("runs", 0))
+            old_eff = float(b.get("eff", eff))
+            b["eff"] = round((old_eff * runs + eff) / (runs + 1) if runs < 10 else (0.8 * old_eff + 0.2 * eff), 4)
+            b["runs"] = runs + 1
+            b["last_eff"] = round(eff, 4)
+            b["last_ts"] = now_iso
+        rec = {
+            "ts": now_iso,
+            "start_ts": pending.get("start_ts"),
+            "temp_c": round(temp_c, 1),
+            "start_soc": round(start_soc, 1),
+            "end_soc": round(end_soc, 1),
+            "hv_max_kwh": round(hv_max, 2),
+            "session_kwh": round(session_kwh, 3),
+            "net_kwh": round(net_kwh, 3),
+            "eff_pct": round(eff * 100.0, 1),
+            "precond": str(pending.get("precond") or "off"),
+        }
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        with history_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    profile["updated"] = now_iso
+    profile_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = profile_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(profile, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(profile_path)
+    return rec
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="48h chronological home battery optimizer")
     parser.add_argument("--input-json", help="JSON payload string (from HA shell_command)")
@@ -763,12 +941,34 @@ def main() -> None:
     parser.add_argument("--learn", action="store_true", help="Update house_profile.json from HA SQLite stats")
     parser.add_argument("--log-dishwasher", action="store_true", help="Log a completed dishwasher cycle and update average")
     parser.add_argument("--dw-json", help="JSON payload for --log-dishwasher")
+    parser.add_argument("--log-washer", action="store_true", help="Log a completed washer cycle")
+    parser.add_argument("--ws-json", help="JSON payload for --log-washer")
+    parser.add_argument("--mark-ev-start", action="store_true", help="Record pending EV charging session start")
+    parser.add_argument("--log-ev-session", action="store_true", help="Log completed EV charging session efficiency")
+    parser.add_argument("--ev-json", help="JSON payload for --mark-ev-start / --log-ev-session")
     parser.add_argument("--print-summary", action="store_true")
     args = parser.parse_args()
 
     if args.log_dishwasher:
         raw_dw = args.dw_json if args.dw_json else sys.stdin.read()
         rec = log_dishwasher_run(json.loads(raw_dw))
+        print(json.dumps(rec, ensure_ascii=False))
+        return
+
+    if args.log_washer:
+        raw_ws = args.ws_json if args.ws_json else sys.stdin.read()
+        rec = log_washer_run(json.loads(raw_ws))
+        print(json.dumps(rec, ensure_ascii=False))
+        return
+
+    if args.mark_ev_start:
+        raw_ev = args.ev_json if args.ev_json else sys.stdin.read()
+        print(json.dumps(mark_ev_start(json.loads(raw_ev)), ensure_ascii=False))
+        return
+
+    if args.log_ev_session:
+        raw_ev = args.ev_json if args.ev_json else sys.stdin.read()
+        rec = log_ev_session(json.loads(raw_ev))
         print(json.dumps(rec, ensure_ascii=False))
         return
 
@@ -816,7 +1016,15 @@ def main() -> None:
     if not slots:
         raise ValueError("No valid price slots supplied")
 
-    # Apply planned Smart Opvask solar-forecast check & load reservation
+    # Track per-slot breakdown for unified 48h Loadplan (energy avg + 25A fuse peak)
+    for s in slots:
+        s["base_kw"] = s["house_kw"]
+        s["dw_kw"] = 0.0
+        s["dw_peak_kw"] = 0.0
+        s["ws_kw"] = 0.0
+        s["ws_peak_kw"] = 0.0
+
+    # Apply planned Smart Opvask (or manual Miele timer) load & peak reservation
     dw_profile = load_dishwasher_profile(DW_PROFILE_PATH)
     dw_in = payload.get("dishwasher") or {}
     dw_prog = str(dw_in.get("program") or "Automatic").strip() or "Automatic"
@@ -825,6 +1033,7 @@ def main() -> None:
     dw_limit_kw = max(0.1, dw_limit_w / 1000.0)
     dw_summary: Dict[str, Any] = {
         "active": False,
+        "source": str(dw_in.get("source") or "none"),
         "program": dw_prog,
         "est_kwh": round(dw_est_kwh, 2),
         "runs": dw_runs,
@@ -838,7 +1047,7 @@ def main() -> None:
     dw_dur_min = int(dw_in.get("duration_min") or 0)
     dw_dl_str = str(dw_in.get("deadline") or "").strip()
     dw_dl_utc: Optional[dt.datetime] = None
-    if dw_dl_str:
+    if dw_dl_str and dw_summary["source"] != "manual":
         try:
             dw_dl_utc = _parse_iso_to_utc(dw_dl_str)
             dw_dl_ts = int(dw_dl_utc.timestamp())
@@ -866,7 +1075,7 @@ def main() -> None:
         except Exception:
             pass
 
-    reserve_start = dw_summary.get("solar_first_iso") if dw_summary["solar_expected"] else dw_in.get("start")
+    reserve_start = dw_summary.get("solar_first_iso") if (dw_summary["source"] != "manual" and dw_summary["solar_expected"]) else dw_in.get("start")
     if dw_in.get("active") and reserve_start and dw_dur_min > 0:
         try:
             dw_start_ts = int(_floor_15(_parse_iso_to_utc(str(reserve_start))).timestamp())
@@ -877,6 +1086,8 @@ def main() -> None:
             for s in slots:
                 if dw_start_ts <= s["ts"] < dw_end_ts:
                     s["house_kw"] = s["house_kw"] + extra_kw
+                    s["dw_kw"] = s["dw_kw"] + extra_kw
+                    s["dw_peak_kw"] = max(s["dw_peak_kw"], 2.0)
                     applied += 1
             if applied > 0:
                 dw_summary["active"] = True
@@ -886,7 +1097,7 @@ def main() -> None:
         except Exception:
             pass
 
-    # Apply planned Smart Vask (AEG L8FQS968E) solar-forecast check & load reservation
+    # Apply planned Smart Vask (or manual AEG timer) load & peak reservation
     ws_in = payload.get("washer") or {}
     ws_prog = str(ws_in.get("program") or "cotton").strip() or "cotton"
     try:
@@ -897,6 +1108,7 @@ def main() -> None:
     ws_limit_kw = max(0.1, ws_limit_w / 1000.0)
     ws_summary: Dict[str, Any] = {
         "active": False,
+        "source": str(ws_in.get("source") or "none"),
         "program": ws_prog,
         "est_kwh": round(ws_est_kwh, 2),
         "solar_expected": False,
@@ -907,7 +1119,7 @@ def main() -> None:
     }
     ws_dur_min = int(ws_in.get("duration_min") or 0)
     ws_dl_str = str(ws_in.get("deadline") or "").strip()
-    if ws_dl_str:
+    if ws_dl_str and ws_summary["source"] != "manual":
         try:
             ws_dl_utc = _parse_iso_to_utc(ws_dl_str)
             ws_dl_ts = int(ws_dl_utc.timestamp())
@@ -935,7 +1147,7 @@ def main() -> None:
         except Exception:
             pass
 
-    ws_reserve_start = ws_summary.get("solar_first_iso") if ws_summary["solar_expected"] else ws_in.get("start")
+    ws_reserve_start = ws_summary.get("solar_first_iso") if (ws_summary["source"] != "manual" and ws_summary["solar_expected"]) else ws_in.get("start")
     if ws_in.get("active") and ws_reserve_start and ws_dur_min > 0:
         try:
             ws_start_ts = int(_floor_15(_parse_iso_to_utc(str(ws_reserve_start))).timestamp())
@@ -946,6 +1158,8 @@ def main() -> None:
             for s in slots:
                 if ws_start_ts <= s["ts"] < ws_end_ts:
                     s["house_kw"] = s["house_kw"] + ws_extra_kw
+                    s["ws_kw"] = s["ws_kw"] + ws_extra_kw
+                    s["ws_peak_kw"] = max(s["ws_peak_kw"], 2.0)
                     ws_applied += 1
             if ws_applied > 0:
                 ws_summary["active"] = True
@@ -954,6 +1168,18 @@ def main() -> None:
                 ws_summary["slots_applied"] = ws_applied
         except Exception:
             pass
+
+    # Weather-indexed EV AC->DC charging efficiency (learned in ev_charge_profile.json)
+    ev_profile = load_ev_profile(EV_PROFILE_PATH)
+    try:
+        outdoor_temp_c = float(payload.get("outdoor_temp_c")) if payload.get("outdoor_temp_c") is not None else 5.0
+    except Exception:
+        outdoor_temp_c = 5.0
+    ev_eff = get_ev_efficiency(ev_profile, outdoor_temp_c)
+    try:
+        ev_max_kw = min(15.4, max(1.4, float(payload.get("ev_max_kw") or 15.4)))
+    except Exception:
+        ev_max_kw = 15.4
 
     horizon_hours = 24 if int(payload.get("horizon_hours", 48)) <= 24 else 48
     if horizon_hours == 24:
@@ -1004,6 +1230,74 @@ def main() -> None:
     plan["summary"]["solar_forecast_tomorrow_kwh"] = round(sol_tom_kwh, 2)
     plan["summary"]["dishwasher"] = dw_summary
     plan["summary"]["washer"] = ws_summary
+    plan["summary"]["ev_eff_pct"] = round(ev_eff * 100.0, 1)
+    plan["summary"]["outdoor_temp_c"] = round(outdoor_temp_c, 1)
+
+    # Build 48h hourly stacked Loadplan ([ts_hour, base_kw, dw_kw, ws_kw, ev_kw, bat_grid_kw, peak_kw])
+    # preserving 15-min peak_kw (incl. ~2.0 kW heating spikes) for 25 A / 16 kW fuse visibility.
+    slot_by_ts = {s["ts"]: s for s in slots}
+    plan_by_ts = {p["t"]: p for p in plan["slots"]}
+    hourly_buckets: Dict[int, Dict[str, Any]] = {}
+    t_cur = win_start_utc
+    while t_cur < win_end_utc:
+        h_ts = int(t_cur.timestamp() // 3600) * 3600
+        ts_k = int(t_cur.timestamp())
+        s_obj = slot_by_ts.get(ts_k)
+        p_obj = plan_by_ts.get(ts_k)
+        base_kw = float(s_obj["base_kw"]) if s_obj else predict_house_kw(profile, _utc_to_dk(t_cur))
+        dw_kw = float(s_obj["dw_kw"]) if s_obj else 0.0
+        dw_pk = float(s_obj["dw_peak_kw"]) if s_obj else 0.0
+        ws_kw = float(s_obj["ws_kw"]) if s_obj else 0.0
+        ws_pk = float(s_obj["ws_peak_kw"]) if s_obj else 0.0
+        is_ev = bool(s_obj and s_obj["label"] in ev_labels)
+        ev_kw = max(0.0, min(ev_max_kw, 16.0 - base_kw - dw_pk - ws_pk)) if is_ev else 0.0
+        bat_grid_kw = max(0.0, -float(p_obj["kw"])) if (p_obj and p_obj["m"] == "grid") else 0.0
+        # 15-min peak includes appliance heating spikes (not averaged) for 25 A fuse check
+        slot_peak_kw = base_kw + dw_pk + ws_pk + ev_kw + bat_grid_kw
+        b = hourly_buckets.setdefault(h_ts, {"n": 0, "base": 0.0, "dw": 0.0, "ws": 0.0, "ev": 0.0, "bat": 0.0, "peak": 0.0})
+        b["n"] += 1
+        b["base"] += base_kw
+        b["dw"] += dw_kw
+        b["ws"] += ws_kw
+        b["ev"] += ev_kw
+        b["bat"] += bat_grid_kw
+        if slot_peak_kw > b["peak"]:
+            b["peak"] = slot_peak_kw
+        t_cur += dt.timedelta(minutes=15)
+
+    load_plan_48h: List[List[float]] = []
+    lp_totals = {"base_kwh": 0.0, "dw_kwh": 0.0, "ws_kwh": 0.0, "ev_kwh": 0.0, "bat_kwh": 0.0, "max_peak_kw": 0.0}
+    for h_ts in sorted(hourly_buckets.keys()):
+        b = hourly_buckets[h_ts]
+        n_q = max(1, b["n"])
+        b_avg = b["base"] / n_q
+        d_avg = b["dw"] / n_q
+        w_avg = b["ws"] / n_q
+        e_avg = b["ev"] / n_q
+        g_avg = b["bat"] / n_q
+        pk = b["peak"]
+        load_plan_48h.append([h_ts, round(b_avg, 2), round(d_avg, 2), round(w_avg, 2), round(e_avg, 2), round(g_avg, 2), round(pk, 2)])
+        lp_totals["base_kwh"] += b_avg
+        lp_totals["dw_kwh"] += d_avg
+        lp_totals["ws_kwh"] += w_avg
+        lp_totals["ev_kwh"] += e_avg
+        lp_totals["bat_kwh"] += g_avg
+        if pk > lp_totals["max_peak_kw"]:
+            lp_totals["max_peak_kw"] = pk
+
+    plan["load_plan_48h"] = load_plan_48h
+    plan["summary"]["load_plan"] = {
+        "base_kwh": round(lp_totals["base_kwh"], 1),
+        "dw_kwh": round(lp_totals["dw_kwh"], 2),
+        "ws_kwh": round(lp_totals["ws_kwh"], 2),
+        "ev_kwh": round(lp_totals["ev_kwh"], 1),
+        "ev_net_kwh": round(lp_totals["ev_kwh"] * ev_eff, 1),
+        "ev_eff_pct": round(ev_eff * 100.0, 1),
+        "bat_grid_kwh": round(lp_totals["bat_kwh"], 2),
+        "max_peak_kw": round(lp_totals["max_peak_kw"], 1),
+        "fuse_kw": 16.0,
+        "outdoor_temp_c": round(outdoor_temp_c, 1),
+    }
 
     out_path = Path(args.output_file)
     out_path.parent.mkdir(parents=True, exist_ok=True)
